@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Class Sign-In</title>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Zilla+Slab:wght@600;700&display=swap" rel="stylesheet">
+<script>
+// Choose day or night before the page is drawn
+(() => {
+  let t; try { t = localStorage.getItem('theme'); } catch {}
+  if (t !== 'day' && t !== 'night') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'day';
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+<style>
+:root{
+  --ink:#17324f; --text:#26313d; --muted:#5d6b7a; --paper:#f4f6f8; --white:#fff;
+  --line:#d8dfe6; --blue:#1f5c99; --sign:#ffd24a;
+  --present:#1d6b43; --present-bg:#e2f2e8; --late:#85560a; --late-bg:#fff0cc; --absent:#9c2f3b; --absent-bg:#fbe5e7;
+  --field-line:#9aa8b6; --soft:#e9edf1; --on-blue:#fff; --toast:#17324f; --toast-bad:#9c2f3b;
+  color-scheme:light;
+}
+:root[data-theme="night"]{
+  --ink:#e8eef6; --text:#d5dde7; --muted:#9eacbc; --paper:#141b24; --white:#1e2834;
+  --line:#344252; --blue:#8fc0f0; --sign:#f2c64a;
+  --present:#9bdcb4; --present-bg:#1d3d2d; --late:#f4cd7a; --late-bg:#433517; --absent:#f4a9b1; --absent-bg:#46242b;
+  --field-line:#617387; --soft:#2d3948; --on-blue:#10202f; --toast:#38506b; --toast-bad:#8c2e3a;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--text);font:17px/1.55 "Atkinson Hyperlegible",Verdana,sans-serif}
+h1,h2,h3{font-family:"Zilla Slab",Georgia,serif;color:var(--ink);line-height:1.2;margin:0 0 12px}
+h1{font-size:1.9rem} h2{font-size:1.35rem} h3{font-size:1.1rem}
+p{margin:0 0 12px}
+header{background:var(--white);border-bottom:4px solid var(--ink)}
+.bar{max-width:960px;margin:auto;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.brand{font:700 1.3rem "Zilla Slab",Georgia,serif;color:var(--ink);margin-right:auto}
+main{max-width:960px;margin:auto;padding:24px 16px 64px}
+section{background:var(--white);border:1px solid var(--line);border-radius:6px;padding:20px;margin-bottom:20px}
+.narrow{max-width:440px;margin-left:auto;margin-right:auto}
+label{display:block;font-weight:700;margin-bottom:14px}
+input,select,textarea{display:block;width:100%;margin-top:4px;padding:11px 12px;font:inherit;font-weight:400;color:var(--text);background:var(--white);border:1px solid var(--field-line);border-radius:5px}
+button{font:700 1rem "Atkinson Hyperlegible",Verdana,sans-serif;padding:10px 16px;border-radius:5px;border:2px solid var(--blue);background:var(--blue);color:var(--on-blue);cursor:pointer}
+button.plain{background:var(--white);color:var(--blue)}
+button.danger{background:var(--white);border-color:var(--absent);color:var(--absent)}
+button.wide{width:100%}
+button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #e29a00;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.row>label{flex:1 1 150px;margin:0}
+.muted{color:var(--muted)}
+.item{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line)}
+.sign{display:inline-block;background:var(--sign);color:#1b1b1b;font:700 1.5rem/1 "Zilla Slab",Georgia,serif;letter-spacing:.04em;padding:8px 14px;border:3px solid #1b1b1b;border-radius:4px}
+.sign.big{font-size:3.4rem;padding:14px 26px}
+.tag{display:inline-block;padding:2px 10px;border-radius:20px;font-size:.9rem;font-weight:700;background:var(--soft);text-transform:capitalize}
+.tag.present{background:var(--present-bg);color:var(--present)}
+.tag.pending,.tag.waiting{background:var(--late-bg);color:var(--late)}
+.tag.approved{background:var(--present-bg);color:var(--present)}
+.tag.rejected{background:var(--absent-bg);color:var(--absent)}
+.notice{border:3px solid var(--sign)}
+.pick{display:flex;gap:8px;align-items:center;margin:8px 0 0}
+.pick input{width:22px;height:22px;margin:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.pair figure{margin:0;font-size:.85rem}
+.pair img,.noimg{display:block;width:100%;aspect-ratio:3/4;object-fit:contain;border-radius:4px;background:var(--soft)}
+.noimg{display:grid;place-items:center;text-align:center;padding:6px;color:var(--muted)}
+.tag.late{background:var(--late-bg);color:var(--late)}
+.tag.absent{background:var(--absent-bg);color:var(--absent)}
+.center{text-align:center}
+#msg{position:fixed;left:16px;right:16px;bottom:16px;max-width:520px;margin:auto;padding:14px 16px;border-radius:6px;background:var(--toast);color:#fff;z-index:20}
+#msg.bad{background:var(--toast-bad)}
+video,.shot{width:100%;max-height:60vh;border-radius:6px;background:#222;object-fit:contain}
+video{transform:scaleX(-1)}
+.tip{font:700 1.5rem "Zilla Slab",Georgia,serif;color:var(--ink)}
+.live{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:center}
+.qr{background:#fff;padding:12px;width:fit-content;max-width:100%;margin:auto}
+.qr img,.qr canvas{max-width:100%;height:auto!important}
+.code{font:700 3rem/1.1 "Zilla Slab",Georgia,serif;letter-spacing:.18em;color:var(--ink)}
+.counts{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.people{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.person{border:1px solid var(--line);border-radius:6px;padding:12px;overflow-wrap:anywhere}
+.person .pair img{cursor:zoom-in}
+.person button{padding:6px 12px;margin:8px 8px 0 0}
+dialog{background:var(--white);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:20px;width:min(520px,94vw);max-height:92vh}
+dialog::backdrop{background:rgba(12,28,46,.65)}
+details{border-top:1px solid var(--line);padding:10px 0}
+summary{cursor:pointer;font-weight:700}
+video+button{margin:10px 0}
+#nav{gap:6px}
+header button{font-size:.9rem;padding:6px 10px}
+@media(max-width:700px){.live{grid-template-columns:1fr}.code{font-size:2.4rem}.bar{gap:6px}.brand{font-size:1.15rem}}
+</style>
+</head>
+<body>
+<header><div class="bar"><span class="brand">Class Sign-In</span><span id="nav" class="row"></span><button id="theme" class="plain" type="button"></button></div></header>
+<main id="app"><p>Loading…</p></main>
+<div id="msg" role="status" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+// ===== 1. PASTE YOUR TWO SUPABASE VALUES HERE =====
+const SUPABASE_URL = 'PASTE_YOUR_PROJECT_URL';
+const SUPABASE_KEY = 'PASTE_YOUR_ANON_PUBLIC_KEY';   // never the service_role key
+const SCHOOL_NAME  = 'Class Sign-In';
+// ==================================================
+
+const $app = document.getElementById('app');
+const $nav = document.getElementById('nav');
+const $msg = document.getElementById('msg');
+document.querySelector('.brand').textContent = SCHOOL_NAME;
+let db, user, cleanups = [], viewNo = 0;
+const params = new URLSearchParams(location.search);
+let pendingScan = params.get('c') ? { code: params.get('c'), session: params.get('s') } : null;
+if (pendingScan) history.replaceState(null, '', location.pathname);
+
+// ---------- day and night theme ----------
+const $theme = document.getElementById('theme');
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $theme.textContent = t === 'night' ? 'Day' : 'Night';
+  $theme.setAttribute('aria-label', t === 'night' ? 'Day theme' : 'Night theme');
+}
+setTheme(document.documentElement.dataset.theme);
+$theme.addEventListener('click', () => {
+  const t = document.documentElement.dataset.theme === 'night' ? 'day' : 'night';
+  setTheme(t);
+  try { localStorage.setItem('theme', t); } catch {}
+});
+
+// ---------- small helpers ----------
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k === 'class') n.className = v;
+    else if (k === 'value') n.value = v;
+    else n.setAttribute(k, v === true ? '' : v);
+  }
+  n.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
+  return n;
+}
+const field = (text, input) => el('label', null, text, input);
+const tag = s => el('span', { class: 'tag ' + (s || '') }, s || 'not signed in');
+const when = d => new Date(d).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const clock = d => new Date(d).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+let msgTimer;
+function say(text, bad) {
+  const m = $msg;
+  // A message must appear above any open pop-up
+  (document.querySelector('dialog[open]') || document.body).append(m);
+  m.textContent = text; m.className = bad ? 'bad' : ''; m.hidden = false;
+  clearTimeout(msgTimer); msgTimer = setTimeout(() => m.hidden = true, bad ? 8000 : 4000);
+}
+async function rpc(name, args) {
+  const { data, error } = await db.rpc(name, args);
+  if (error) throw new Error(error.message);
+  return data;
+}
+// Runs a button action, showing errors and preventing double taps
+function action(fn) {
+  return async e => {
+    e.preventDefault();
+    const b = e.submitter || e.currentTarget;
+    b.disabled = true;
+    try { await fn(e); } catch (err) { say(err.message, true); }
+    finally { b.disabled = false; }
+  };
+}
+function show(...nodes) { $app.replaceChildren(...nodes.flat().filter(Boolean)); window.scrollTo(0, 0); }
+async function go(view, ...args) {
+  cleanups.forEach(f => f()); cleanups = [];
+  document.body.append($msg);
+  document.querySelectorAll('dialog').forEach(d => d.remove());
+  const mine = ++viewNo;
+  show(el('p', null, 'Loading…'));
+  try { await view(() => mine === viewNo, ...args); }
+  catch (err) {
+    if (mine === viewNo) show(el('section', null, el('h2', null, 'This page did not load'), el('p', null, err.message),
+      el('button', { onclick: () => go(view, ...args) }, 'Try again')));
+  }
+}
+function popup(...kids) {
+  const d = el('dialog', null, ...kids, el('p', null, ''), el('button', { class: 'plain', type: 'button', onclick: () => d.close() }, 'Close'));
+  d.addEventListener('close', () => { document.body.append($msg); d.remove(); });
+  document.body.append(d); d.showModal();
+  return d;
+}
+function every(ms, fn) {
+  let busy = false;
+  const t = setInterval(async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try { await fn(); } catch (e) { say(e.message, true); }
+    busy = false;
+  }, ms);
+  cleanups.push(() => clearInterval(t));
+}
+function deviceId() {
+  try {
+    let id = localStorage.getItem('device_id');
+    if (!id) { id = crypto.randomUUID(); localStorage.setItem('device_id', id); }
+    return id;
+  } catch { throw new Error('Your browser is blocking storage. Open this site in Chrome or Safari, not in private mode.'); }
+}
+function downloadCsv(name, rows) {
+  if (!rows.length) return say('There is nothing to download yet.');
+  const keys = Object.keys(rows[0]);
+  // The leading apostrophe stops spreadsheets treating text as a formula
+  const cell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const text = '﻿' + [keys, ...rows.map(r => keys.map(k => r[k]))].map(r => r.map(cell).join(',')).join('\r\n');
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+
+// ---------- sign in / create account ----------
+function authView(alive, creating) {
+  const name = el('input', { autocomplete: 'name', required: creating });
+  const num = el('input', { autocomplete: 'off' });
+  const email = el('input', { type: 'email', autocomplete: 'email', required: true });
+  const pass = el('input', { type: 'password', minlength: 8, required: true, autocomplete: creating ? 'new-password' : 'current-password' });
+  show(el('section', { class: 'narrow' },
+    el('h1', null, creating ? 'Create your account' : 'Sign in'),
+    pendingScan && el('p', null, 'Sign in, then scan the class code.'),
+    el('form', { onsubmit: action(async () => {
+      if (creating) {
+        const { data, error } = await db.auth.signUp({ email: email.value.trim(), password: pass.value,
+          options: { data: { full_name: name.value.trim(), student_no: num.value.trim() } } });
+        if (error) throw new Error(/database/i.test(error.message) ? 'Account not created. That student ID may already be registered.' : error.message);
+        if (!data.session) { say('Check your email to confirm your account, then sign in.'); return go(authView); }
+      } else {
+        const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
+        if (error) throw new Error(error.message);
+      }
+      await start();
+    }) },
+      creating && field('Full name', name),
+      creating && field('Student ID (staff leave this empty)', num),
+      field('Email', email),
+      field(creating ? 'Password (at least 8 characters)' : 'Password', pass),
+      el('button', { class: 'wide' }, creating ? 'Create account' : 'Sign in')),
+    el('p', null, ''),
+    el('button', { class: 'plain wide', onclick: () => go(authView, !creating) }, creating ? 'I already have an account' : 'Create an account')));
+}
+
+// ---------- student ----------
+async function studentView(alive) {
+  const [data, mine] = await Promise.all([rpc('student_home'), rpc('me')]);
+  if (!alive()) return;
+  user = mine;
+  const photoBox = el('section');
+  drawPhotoBox();
+  // Check for the lecturer's answer while the page is open, without clearing the code box
+  every(15000, async () => {
+    const latest = await rpc('me');
+    if (!alive() || (latest.photo_status === user.photo_status && latest.photo_seen === user.photo_seen)) return;
+    user = latest; drawPhotoBox();
+    if (!user.photo_seen) say('Your profile photo was ' + user.photo_status + '.', user.photo_status === 'rejected');
+  });
+  function drawPhotoBox() {
+    const photo = user.photo_status, isNew = !user.photo_seen;
+    photoBox.className = isNew ? 'notice' : '';
+    photoBox.replaceChildren(...[
+      el('h2', null, isNew ? 'Notice: profile photo ' + photo : 'My profile photo'),
+      el('p', null, photo ? tag(photo) : null, ' ',
+        photo === 'approved' ? 'Your lecturer has approved your photo.'
+        : photo === 'waiting' ? 'A lecturer still needs to check your photo.'
+        : photo === 'rejected' ? 'Your photo was not accepted. Take a new one.'
+        : 'Add a photo so your lecturer can recognise you.'),
+      (!photo || photo === 'rejected') && el('button', { onclick: () => go(profileCameraView) }, 'Take profile photo'), ' ',
+      isNew && el('button', { class: 'plain', onclick: action(async () => {
+        await rpc('notice_seen'); user.photo_seen = true; drawPhotoBox();
+      }) }, 'OK, got it')].filter(Boolean));
+  }
+  const code = el('input', { maxlength: 6, autocapitalize: 'characters', autocomplete: 'off', required: true });
+  show(
+    el('h1', null, 'Hello, ' + user.name),
+    photoBox,
+    el('section', null, el('h2', null, 'Classes open now'),
+      data.open.length ? data.open.map(s => el('div', { class: 'item' },
+        el('div', null, el('strong', null, s.course + ' ' + s.name), el('br'), 'Started ' + clock(s.starts_at) + ', closes ' + clock(s.closes_at)),
+        el('span', { class: 'sign' }, s.room), s.status ? tag(s.status) : tag()))
+      : el('p', { class: 'muted' }, 'No sign-in is open for your courses right now.'),
+      el('form', { class: 'row', onsubmit: action(async () => { await beginScan({ code: code.value }); }) },
+        field('Scan the QR code with your camera, or type the code', code), el('button', null, 'Continue')),
+      el('p', null, ''),
+      el('button', { class: 'plain', onclick: () => go(studentView) }, 'Refresh')),
+    el('section', null, el('h2', null, 'My attendance'),
+      data.history.length ? data.history.map(s => el('div', { class: 'item' },
+        el('div', null, el('strong', null, s.course), ' in ' + s.room, el('br'), when(s.starts_at)), tag(s.status || 'absent')))
+      : el('p', { class: 'muted' }, 'Your past classes will appear here.')));
+}
+
+async function beginScan(scan) {
+  const t = await rpc('begin_checkin', { p_code: scan.code, p_device: deviceId(), p_session: scan.session || null });
+  await go(selfieView, t);
+}
+
+// Opens the front camera inside `area`, then hands the photo to `send`
+async function camera(alive, area, send) {
+  const video = el('video', { autoplay: true, playsinline: true, muted: true });
+  video.muted = true;
+  let stream;
+  const stop = () => stream && stream.getTracks().forEach(x => x.stop());
+  cleanups.push(stop);
+  const take = el('button', { class: 'wide', onclick: capture, disabled: true }, 'Take photo');
+  area.replaceChildren(video, take);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 } }, audio: false });
+  } catch {
+    area.replaceChildren(el('p', null, 'The camera did not open. Allow camera access, and use Chrome or Safari. If it still fails, ask your lecturer for help.'));
+    return;
+  }
+  if (!alive()) return stop();
+  video.srcObject = stream;
+  video.onloadedmetadata = () => take.disabled = false;
+
+  function capture() {
+    if (!video.videoWidth) return;
+    const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+    const c = el('canvas', { width: Math.round(video.videoWidth * scale), height: Math.round(video.videoHeight * scale) });
+    c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+    c.toBlob(blob => {
+      area.replaceChildren(el('img', { class: 'shot', src: URL.createObjectURL(blob), alt: 'Your photo' }),
+        el('div', { class: 'row' },
+          el('button', { onclick: action(() => send(blob)) }, 'Send photo'),
+          el('button', { class: 'plain', onclick: () => { area.replaceChildren(video, take); video.play(); } }, 'Retake')),
+        el('p', null, ''));
+    }, 'image/jpeg', 0.7);
+  }
+}
+function finished(title, label, text) {
+  cleanups.forEach(f => f()); cleanups = [];
+  show(el('section', { class: 'narrow center' }, el('h1', null, title), el('p', null, tag(label)), el('p', null, text),
+    el('button', { class: 'wide', onclick: () => go(studentView) }, 'Done')));
+}
+
+async function selfieView(alive, t) {
+  const area = el('div'), left = el('strong');
+  const deadline = Date.now() + t.seconds * 1000;
+  show(el('section', { class: 'narrow center' },
+    el('h2', null, t.course), el('p', null, 'Your class is in'), el('p', null, el('span', { class: 'sign big' }, t.room)),
+    el('p', { class: 'tip' }, t.instruction),
+    el('p', null, 'Make sure your face and the ' + t.room + ' sign are both in the photo.'),
+    el('p', null, 'Time left: ', left), area,
+    el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
+  const tick = () => {
+    const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    left.textContent = s + ' seconds';
+    if (!s) { say('Time ran out. Scan the code again.', true); go(studentView); }
+  };
+  tick(); every(500, tick);
+  await camera(alive, area, async blob => {
+    const { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' });
+    if (error && !/exist|duplicate/i.test(error.message)) throw new Error('Photo upload failed: ' + error.message);
+    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId() });
+    if (!alive()) return;
+    if (status === 'pending') finished('Sign-in sent', status, 'Your attendance counts after your lecturer approves it.');
+    else finished('You are signed in', status, 'Your lecturer can still check your photo.');
+  });
+}
+
+async function profileCameraView(alive) {
+  const area = el('div');
+  show(el('section', { class: 'narrow center' }, el('h2', null, 'Your profile photo'),
+    el('p', null, 'Face the camera in good light. Take off sunglasses or anything covering your face, if you can. If you cannot, speak to your lecturer.'),
+    el('p', null, 'Only lecturers of your courses can view it.'), area,
+    el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
+  await camera(alive, area, async blob => {
+    const { data: { session } } = await db.auth.getSession();
+    const name = session.user.id + '/' + crypto.randomUUID() + '.jpg';
+    const { error } = await db.storage.from('profile-photos').upload(name, blob, { contentType: 'image/jpeg' });
+    if (error) throw new Error('Photo upload failed: ' + error.message);
+    await rpc('set_profile_photo', { p_name: name });
+    if (alive()) finished('Profile photo sent', 'waiting', 'A lecturer will check it.');
+  });
+}
+
+// ---------- lecturer ----------
+async function lecturerView(alive) {
+  const [d, waiting] = await Promise.all([rpc('lecturer_home'), rpc('pending_profiles')]);
+  if (!alive()) return;
+  const course = el('select', { required: true }, d.courses.map(c => el('option', { value: c.id }, c.code + ' ' + c.name)));
+  const room = el('select', { required: true }, el('option', { value: '' }, 'Choose a room'), d.rooms.map(r => el('option', { value: r }, r)));
+  const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  const starts = el('input', { type: 'datetime-local', value: now.toISOString().slice(0, 16), required: true });
+  const length = el('input', { type: 'number', min: 30, max: 480, value: 60, required: true });
+  const close = el('input', { type: 'number', min: 30, max: 480, value: 30, required: true });
+  const mode = el('select', null, el('option', { value: 'auto' }, 'Automatically, with random checks (saves time)'),
+    el('option', { value: 'all' }, 'I approve every sign-in'));
+  show(
+    el('h1', null, 'My classes'),
+    waiting.length ? el('section', null, el('h2', null, 'Profile photos to check: ' + waiting.length),
+      el('button', { onclick: () => go(profilesView) }, 'Check profile photos')) : null,
+    el('section', null, el('h2', null, 'Start a class'),
+      d.courses.length ? el('form', { onsubmit: action(async () => {
+        const id = await rpc('start_session', { p_course: Number(course.value), p_room: room.value,
+          p_starts: new Date(starts.value).toISOString(), p_length: Number(length.value), p_close: Number(close.value), p_review: mode.value });
+        await go(sessionView, id);
+      }) },
+        el('div', { class: 'row' }, field('Course', course), field('Room', room), field('Class starts', starts)),
+        el('p', null, ''),
+        field('How sign-ins count', mode),
+        el('div', { class: 'row' }, field('Class length (minutes)', length), field('Sign-in closes after (minutes)', close), el('button', null, 'Start class')))
+      : el('p', { class: 'muted' }, 'You have no courses yet. Ask the admin to add you to one.')),
+    el('section', null, el('h2', null, 'Recent classes'),
+      d.sessions.length ? d.sessions.map(s => el('div', { class: 'item' },
+        el('div', null, el('strong', null, s.course), ' ', tag(s.is_open ? 'open' : 'closed'), el('br'), when(s.starts_at) + ', ' + s.signed_in + ' signed in'),
+        el('span', { class: 'sign' }, s.room),
+        el('button', { class: 'plain', onclick: () => go(sessionView, s.id) }, 'View class')))
+      : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
+    d.courses.length ? el('section', null, el('h2', null, 'Course reports'),
+      d.courses.map(c => el('div', { class: 'item' }, el('strong', null, c.code + ' ' + c.name),
+        el('button', { class: 'plain', onclick: action(async () => {
+          const rows = await rpc('course_report', { p_course: c.id });
+          downloadCsv(c.code + '-attendance.csv', rows.map(r => ({ ...r, starts_at: when(r.starts_at) })));
+        }) }, 'Download spreadsheet')))) : null,
+    d.courses.length ? el('section', null, el('h2', null, 'Photo privacy'),
+      el('p', null, 'Only the lecturers of a course can view its sign-in photos. Delete old sign-in photos every week. Photos still waiting for approval and profile photos are kept.'),
+      el('button', { class: 'danger', onclick: action(deleteOldPhotos) }, 'Delete old photos')) : null);
+}
+
+async function deleteOldPhotos() {
+  if (!confirm('Permanently delete reviewed sign-in photos older than 7 days?')) return;
+  let total = 0;
+  for (;;) {
+    const names = await rpc('old_photos');
+    if (!names.length) break;
+    const { data, error } = await db.storage.from('selfies').remove(names);
+    if (error) throw new Error(error.message);
+    if (!data.length) throw new Error('The photos could not be deleted.');
+    await rpc('clear_photos', { p_names: data.map(x => x.name) });
+    total += data.length;
+  }
+  say(total + ' old photos deleted.');
+}
+
+// Loads a private photo with the lecturer's own sign-in. No shareable link is made.
+async function loadPhoto(bucket, path, store, alive) {
+  const { data } = await db.storage.from(bucket).download(path);
+  if (data && alive()) store.set(path, URL.createObjectURL(data));
+}
+async function reviewProfile(r, approve) {
+  if (!confirm(approve ? 'Approve this profile photo? Check that it matches ' + r.name + ' or their ID card.'
+    : 'Reject the profile photo of ' + r.name + '? They will need to take a new one.')) return false;
+  await rpc('review_profile_photo', { p_student: r.student_id, p_name: r.profile_path, p_approve: approve });
+  say(approve ? 'Profile photo approved.' : 'Profile photo rejected. The student can take a new one.');
+  return true;
+}
+
+async function profilesView(alive) {
+  const all = await rpc('pending_profiles');
+  const waiting = all.slice(0, 40);
+  const store = new Map(), boxes = new Map();
+  cleanups.push(() => { store.forEach(u => URL.revokeObjectURL(u)); store.clear(); });
+  await Promise.all(waiting.map(r => loadPhoto('profile-photos', r.profile_path, store, alive)));
+  if (!alive()) return;
+  const card = r => {
+    const loaded = store.has(r.profile_path);
+    const box = el('input', { type: 'checkbox', disabled: !loaded });
+    if (loaded) boxes.set(box, r);
+    return el('div', { class: 'person' },
+      loaded ? el('img', { class: 'shot', src: store.get(r.profile_path), alt: 'Profile photo of ' + r.name }) : el('div', { class: 'noimg' }, 'Photo did not load'),
+      el('strong', null, r.name), el('br'), el('span', { class: 'muted' }, r.student_no || ''),
+      el('label', { class: 'pick' }, box, 'Select'),
+      el('button', { class: 'danger', onclick: action(async () => { if (await reviewProfile(r, false)) await go(profilesView); }) }, 'Reject'));
+  };
+  show(el('button', { class: 'plain', onclick: () => go(lecturerView) }, 'Back to my classes'), el('p', null, ''),
+    el('section', null, el('h1', null, 'Profile photos to check: ' + all.length),
+      el('p', null, 'Hide this screen from students. Look through the photos, reject any wrong ones, then approve the rest together. If you are unsure who someone is, leave them unselected and check their ID card.'),
+      waiting.length ? [el('div', { class: 'row' },
+        el('button', { class: 'plain', onclick: () => boxes.forEach((r, b) => b.checked = true) }, 'Select all shown'),
+        el('button', { onclick: action(async () => {
+          const chosen = [...boxes].filter(([b]) => b.checked).map(([, r]) => r);
+          if (!chosen.length) return say('Select at least one photo.');
+          if (!confirm('Approve ' + chosen.length + ' profile photos?')) return;
+          for (const r of chosen) await rpc('review_profile_photo', { p_student: r.student_id, p_name: r.profile_path, p_approve: true });
+          await go(profilesView); say(chosen.length + ' approved.');
+        }) }, 'Approve selected')), el('p', null, ''), el('div', { class: 'people' }, waiting.map(card))]
+      : el('p', { class: 'muted' }, 'No profile photos are waiting.')));
+}
+
+async function sessionView(alive, id) {
+  let d = await rpc('session_detail', { p_session: id });
+  if (!alive()) return;
+  let skew = new Date(d.now) - Date.now(), lastCode, lastList = '', showPhotos = false;
+  const photos = new Map();
+  cleanups.push(() => { photos.forEach(u => URL.revokeObjectURL(u)); photos.clear(); });
+  const isOpen = () => Date.now() + skew < new Date(d.closes_at);
+  const timer = el('p', { class: 'tip' }), qr = el('div', { class: 'qr' }), code = el('div', { class: 'code' });
+  const bulk = el('p'), counts = el('div', { class: 'counts' }), list = el('div', { class: 'people' }), check = el('p'), picks = el('p');
+  const minutes = el('input', { type: 'number', min: 30, max: d.length_minutes, value: d.close_minutes });
+  const head = el('input', { type: 'number', min: 0, value: d.headcount ?? '' });
+  const controls = el('div', null,
+    el('form', { class: 'row', onsubmit: action(async () => {
+      await rpc('set_closing', { p_session: id, p_minutes: Number(minutes.value) }); await refresh(); say('Closing time changed.');
+    }) }, field('Close this many minutes after the start', minutes), el('button', { class: 'plain' }, 'Change closing time')));
+
+  show(
+    el('button', { class: 'plain', onclick: () => go(lecturerView) }, 'Back to my classes'), el('p', null, ''),
+    el('section', null,
+      el('div', { class: 'live' },
+        el('div', { class: 'center' }, el('h1', null, d.course), el('p', null, el('span', { class: 'sign big' }, d.room)), timer, code,
+          el('p', { class: 'muted' }, 'Starts ' + when(d.starts_at))),
+        qr),
+      controls),
+    el('section', null, el('h2', null, 'Check the room'),
+      el('form', { class: 'row', onsubmit: action(async () => {
+        await rpc('set_headcount', { p_session: id, p_count: head.value === '' ? null : Number(head.value) }); await refresh();
+      }) }, field('People you counted in the room', head), el('button', { class: 'plain' }, 'Save headcount')),
+      check,
+      el('button', { class: 'plain', onclick: () => {
+        const pool = d.roster.filter(r => ['pending', 'present', 'late'].includes(r.status));
+        for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+        picks.textContent = pool.length ? 'Call these names: ' + pool.slice(0, 3).map(r => r.name).join(', ') : 'Nobody has signed in yet.';
+      } }, 'Pick 3 random names'), picks),
+    el('section', null, el('h2', null, 'Students'), counts,
+      el('p', null, d.review_mode === 'all' ? 'Each sign-in counts only after you approve it.'
+        : 'Students with an approved profile photo are counted automatically. A random few, and students without an approved photo, wait for you.'),
+      el('p', null, 'Turn off or disconnect the projector before showing photos.'),
+      !d.can_review && el('p', null, 'Only lecturers of this course can view photos and approve or mark attendance.'),
+      d.can_review && el('p', null, el('button', { class: 'plain', onclick: action(async e => {
+        const button = e.target;
+        showPhotos = !showPhotos;
+        button.textContent = showPhotos ? 'Hide photos' : 'Show photos';
+        await refresh();
+      }) }, 'Show photos')),
+      bulk, list));
+
+  async function updateCode() {
+    const open = isOpen();
+    const { code: c } = open ? await rpc('current_code', { p_session: id }) : { code: null };
+    if (!alive() || c === lastCode) return;
+    lastCode = c; qr.replaceChildren(); code.textContent = c || '';
+    if (c) new QRCode(qr, { text: location.origin + location.pathname + '?s=' + id + '&c=' + c, width: 320, height: 320, correctLevel: QRCode.CorrectLevel.M });
+    else qr.append(el('p', null, open ? 'The code appears 10 minutes before class starts.' : 'Sign-in is closed.'));
+  }
+  function updateTimer() {
+    const s = Math.max(0, Math.floor((new Date(d.closes_at) - Date.now() - skew) / 1000));
+    timer.textContent = s ? 'Closes in ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : 'Closed at ' + clock(d.closes_at);
+    controls.hidden = !s;
+  }
+  async function refresh() {
+    d = await rpc('session_detail', { p_session: id });
+    skew = new Date(d.now) - Date.now();
+    if (!alive()) return;
+    const wanted = showPhotos ? d.roster.flatMap(r => [['selfies', r.photo_path], ['profile-photos', r.profile_path]])
+      .filter(([, p]) => p && !photos.has(p)) : [];
+    await Promise.all(wanted.map(([bucket, p]) => loadPhoto(bucket, p, photos, alive)));
+    if (!alive()) return;
+    const status = r => r.status || (isOpen() ? '' : 'absent');
+    const n = k => d.roster.filter(r => status(r) === k).length;
+    const signed = n('present') + n('late') + n('pending');
+    counts.replaceChildren(...[['pending', 'waiting for approval'], ['present', 'present'], ['late', 'late'],
+      [isOpen() ? '' : 'absent', isOpen() ? 'not signed in' : 'absent']]
+      .map(([k, text]) => el('span', { class: 'tag ' + k }, n(k) + ' ' + text)));
+    check.textContent = d.headcount === null ? signed + ' students have signed in, including those waiting for approval.'
+      : signed > d.headcount ? (signed - d.headcount) + ' more sign-ins than people counted. Check the photos and call some names.'
+      : signed < d.headcount ? (d.headcount - signed) + ' more people in the room than sign-ins.'
+      : 'The headcount matches the sign-ins.';
+    // Redraw only when something changed, so the page does not jump
+    const key = JSON.stringify([d.roster, isOpen(), photos.size, showPhotos]);
+    if (key === lastList) return;
+    lastList = key;
+    const ready = showPhotos && d.can_review ? d.roster.filter(r => r.status === 'pending' && r.photo_status === 'approved'
+      && photos.has(r.photo_path) && photos.has(r.profile_path)) : [];
+    bulk.replaceChildren(...(ready.length ? [el('button', { onclick: action(async () => {
+      if (!confirm('Approve ' + ready.length + ' sign-ins? Reject any wrong photos first.')) return;
+      for (const r of ready) await rpc('approve_attendance', { p_session: id, p_student: r.student_id });
+      await refresh(); say(ready.length + ' approved.');
+    }) }, 'Approve all with approved profiles (' + ready.length + ')')] : []));
+    // Waiting students come first
+    const ordered = [...d.roster].sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
+    list.replaceChildren(...(ordered.length ? ordered.map(r => el('div', { class: 'person' },
+      showPhotos && pair(r),
+      el('strong', null, r.name), el('br'), el('span', { class: 'muted' }, r.student_no || ''), el('br'), tag(status(r)),
+      r.marked_at && el('div', { class: 'muted' }, clock(r.marked_at) + (r.status === 'pending' ? ', arrived ' + (r.arrived_as === 'late' ? 'late' : 'on time') : '')),
+      r.instruction && el('div', null, 'Asked to: ' + r.instruction),
+      r.source === 'lecturer' && el('div', null, 'Marked by ' + (r.marked_by || 'lecturer') + ': ' + r.reason),
+      r.source === 'student' && r.marked_by && el('div', null, 'Approved by ' + r.marked_by),
+      r.source === 'student' && !r.marked_by && r.status !== 'pending' && el('div', null, 'Counted automatically'),
+      d.can_review && el('div', null,
+        r.status === 'pending' && showPhotos && photos.has(r.photo_path) && el('button', { onclick: action(() => approve(r)) }, 'Approve'),
+        el('button', { class: 'plain', onclick: () => review(r) }, r.status === 'pending' ? 'Reject or change' : r.photo_path ? 'Review' : 'Mark by hand'),
+        showPhotos && r.photo_status === 'waiting' && photos.has(r.profile_path) && el('button', { class: 'plain', onclick: action(async () => {
+          if (await reviewProfile(r, true)) await refresh(); }) }, 'Approve profile photo'),
+        showPhotos && ['waiting', 'approved'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'danger', onclick: action(async () => {
+          if (await reviewProfile(r, false)) await refresh(); }) }, 'Reject profile photo'))))
+      : [el('p', { class: 'muted' }, 'No students are registered for this course yet.')]));
+  }
+  function pair(r) {
+    const side = (path, label, missing) => el('figure', null,
+      photos.has(path) ? el('img', { src: photos.get(path), alt: label + ' of ' + r.name, onclick: e => popup(el('h2', null, label + ': ' + r.name), el('img', { class: 'shot', src: e.target.src, alt: label })) })
+        : el('div', { class: 'noimg' }, missing),
+      el('figcaption', null, label));
+    const profileLabel = r.photo_status === 'approved' ? 'Profile, approved' : r.photo_status === 'waiting' ? 'Profile, not checked' : r.photo_status === 'rejected' ? 'Profile, rejected' : 'Profile';
+    return el('div', { class: 'pair' }, side(r.profile_path, profileLabel, 'No profile photo'),
+      side(r.photo_path, 'Sign-in', r.photo_path ? 'Not available' : 'No sign-in photo'));
+  }
+  async function approve(r) {
+    if (r.photo_status !== 'approved' && !confirm(r.name + ' has no approved profile photo. Have you checked who they are, for example with their ID card?')) return;
+    await rpc('approve_attendance', { p_session: id, p_student: r.student_id });
+    await refresh(); say(r.name + ' approved.');
+  }
+  function review(r) {
+    const status = el('select', null, ['present', 'late', 'absent'].map(s => el('option', { value: s }, s[0].toUpperCase() + s.slice(1))));
+    status.value = r.status === 'pending' ? 'absent' : r.status || 'present';
+    const reason = el('select', null, ['Dead or missing phone', 'No internet', 'Camera problem', 'Photo rejected: wrong or no room sign',
+      'Photo rejected: not the student or wrong action', 'Not in the room', 'Other'].map(s => el('option', null, s)));
+    if (r.status === 'pending') reason.value = 'Photo rejected: wrong or no room sign';
+    const note = el('input', { maxlength: 200 });
+    reason.addEventListener('change', () => { if (/^(Photo|Not in)/.test(reason.value)) status.value = 'absent'; });
+    const box = popup(el('h2', null, r.name),
+      showPhotos && pair(r),
+      r.photo_path && !showPhotos && el('p', null, 'To see the photos, close this and press Show photos.'),
+      r.instruction && el('p', null, 'Room should be ' + d.room + '. Asked to: ' + r.instruction),
+      el('form', { onsubmit: action(async () => {
+        const text = reason.value === 'Other' ? note.value : [reason.value, note.value.trim()].filter(Boolean).join('. ');
+        await rpc('mark_attendance', { p_session: id, p_student: r.student_id, p_status: status.value, p_reason: text });
+        box.close(); await refresh(); say('Saved.');
+      }) }, field('Mark as', status), field('Reason', reason), field('Note (needed for "Other")', note), el('button', null, 'Save')));
+  }
+
+  controls.append(el('p', null, ''), el('button', { class: 'danger', onclick: action(async () => {
+    if (!confirm('Cancel this class? This only works if nobody is recorded yet.')) return;
+    await rpc('cancel_session', { p_session: id }); await go(lecturerView);
+  }) }, 'Cancel class'));
+  await refresh(); updateTimer(); await updateCode();
+  if (!alive()) return;
+  every(1000, updateTimer); every(2000, updateCode); every(6000, refresh);
+}
+
+// ---------- admin ----------
+async function adminView(alive) {
+  const d = await rpc('admin_data');
+  if (!alive()) return;
+  const reload = async text => { say(text); await go(adminView); };
+  const room = el('input', { placeholder: 'AC28', required: true });
+  const ccode = el('input', { required: true }), cname = el('input', { required: true });
+
+  const courseBlock = c => {
+    const email = el('input', { type: 'email', required: true });
+    const ids = el('textarea', { rows: 3, required: true });
+    return el('details', null, el('summary', null, c.code + ' ' + c.name + ' (' + c.students.length + ' students)'),
+      el('h3', null, 'Lecturers'),
+      c.lecturers.map(l => el('div', { class: 'item' }, l.name, el('button', { class: 'danger', onclick: action(async () => {
+        await rpc('admin_remove_lecturer', { p_course: c.id, p_user: l.id }); await reload('Lecturer removed.');
+      }) }, 'Remove'))),
+      el('form', { class: 'row', onsubmit: action(async () => {
+        await rpc('admin_add_lecturer', { p_course: c.id, p_email: email.value }); await reload('Lecturer added.');
+      }) }, field('Lecturer email', email), el('button', null, 'Add lecturer')),
+      el('p', null, ''),
+      el('form', { onsubmit: action(async () => {
+        const list = ids.value.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+        const r = await rpc('admin_enroll', { p_course: c.id, p_numbers: list });
+        await go(adminView);
+        say(r.added + ' added.' + (r.not_found.length ? ' No account yet for: ' + r.not_found.join(', ') : ''), r.not_found.length > 0);
+      }) }, field('Add students by student ID (one per line)', ids), el('button', null, 'Add students')),
+      c.students.map(s => el('div', { class: 'item' }, s.name + ' (' + s.student_no + ')', el('button', { class: 'danger', onclick: action(async () => {
+        await rpc('admin_unenroll', { p_course: c.id, p_number: s.student_no }); await reload('Student removed.');
+      }) }, 'Remove'))));
+  };
+
+  const search = el('input', { type: 'search' }), results = el('div');
+  const drawUsers = () => {
+    const q = search.value.toLowerCase();
+    const found = d.users.filter(u => [u.name, u.email, u.student_no].join(' ').toLowerCase().includes(q));
+    results.replaceChildren(...found.slice(0, 30).map(u => {
+      const role = el('select', { 'aria-label': 'Role for ' + u.name, onchange: async () => {
+        try { await rpc('admin_set_role', { p_user: u.id, p_role: role.value }); u.role = role.value; say('Role saved.'); }
+        catch (e) { role.value = u.role; say(e.message, true); }
+      } }, ['student', 'lecturer', 'admin'].map(r => el('option', { value: r }, r)));
+      role.value = u.role; role.style.width = 'auto';
+      return el('div', { class: 'item' }, el('div', null, el('strong', null, u.name), el('br'), u.email + (u.student_no ? ', ' + u.student_no : '')), role,
+        el('button', { class: 'plain', disabled: !u.has_phone, onclick: action(async () => {
+          if (!confirm('Reset the linked phone for ' + u.name + '?')) return;
+          await rpc('admin_reset_phone', { p_user: u.id }); await reload('Phone reset. The next sign-in links the new phone.');
+        }) }, u.has_phone ? 'Reset phone' : 'No phone linked'));
+    }), found.length > 30 ? el('p', { class: 'muted' }, 'Search to find more people.') : '');
+  };
+  search.addEventListener('input', drawUsers); drawUsers();
+
+  show(el('h1', null, 'Admin'),
+    el('section', null, el('h2', null, 'Rooms'),
+      el('div', { class: 'counts' }, d.rooms.map(r => el('span', { class: 'sign' }, r))),
+      el('form', { class: 'row', onsubmit: action(async () => { await rpc('admin_add_room', { p_code: room.value }); await reload('Room added.'); }) },
+        field('Room code', room), el('button', null, 'Add room'))),
+    el('section', null, el('h2', null, 'Courses'),
+      el('form', { class: 'row', onsubmit: action(async () => {
+        await rpc('admin_add_course', { p_code: ccode.value, p_name: cname.value }); await reload('Course added.');
+      }) }, field('Course code', ccode), field('Course name', cname), el('button', null, 'Add course')),
+      el('p', null, ''), d.courses.map(courseBlock)),
+    el('section', null, el('h2', null, 'People'), field('Search by name, email or student ID', search), results));
+}
+
+// ---------- start ----------
+async function start() {
+  const { data: { session } } = await db.auth.getSession();
+  $nav.replaceChildren();
+  if (!session) return go(authView);
+  user = await rpc('me');
+  if (!user) throw new Error('Your account profile is missing. Ask the admin for help.');
+  const link = (text, view) => el('button', { class: 'plain', onclick: () => go(view) }, text);
+  $nav.append(...[
+    user.role !== 'student' && link('Classes', lecturerView),
+    user.role === 'admin' && link('Admin', adminView),
+    el('button', { class: 'plain', onclick: async () => { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); } }, 'Sign out')
+  ].filter(Boolean));
+  const home = user.role === 'admin' ? adminView : user.role === 'lecturer' ? lecturerView : studentView;
+  const scan = pendingScan; pendingScan = null;
+  if (scan && user.role === 'student') {
+    try { return await beginScan(scan); } catch (e) { say(e.message, true); }
+  }
+  return go(home);
+}
+
+if (!SUPABASE_URL.startsWith('https://')) {
+  show(el('section', null, el('h2', null, 'Almost ready'),
+    el('p', null, 'Open index.html and paste your Supabase project URL and anon public key near the top of the script. The steps are in README.md.')));
+} else if (!window.supabase || !window.QRCode) {
+  show(el('section', null, el('h2', null, 'This page did not load fully'), el('p', null, 'Check your internet connection and refresh.')));
+} else {
+  db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  start().catch(e => show(el('section', null, el('h2', null, 'Something went wrong'), el('p', null, e.message),
+    el('button', { onclick: () => location.reload() }, 'Try again'))));
+}
+</script>
+</body>
+</html>
