@@ -59,6 +59,9 @@ button:disabled{opacity:.55;cursor:wait}
 .tag.approved{background:var(--present-bg);color:var(--present)}
 .tag.rejected{background:var(--absent-bg);color:var(--absent)}
 .notice{border:3px solid var(--sign)}
+.check{display:flex;gap:8px;align-items:center;font-weight:400}
+.check input{width:20px;height:20px;margin:0}
+.or{text-align:center;color:var(--muted);margin:12px 0}
 .pick{display:flex;gap:8px;align-items:center;margin:8px 0 0}
 .pick input{width:22px;height:22px;margin:0}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
@@ -110,7 +113,7 @@ const $app = document.getElementById('app');
 const $nav = document.getElementById('nav');
 const $msg = document.getElementById('msg');
 document.querySelector('.brand').textContent = SCHOOL_NAME;
-let db, user, cleanups = [], viewNo = 0;
+let db, user, cleanups = [], viewNo = 0, skippedId = false;
 const params = new URLSearchParams(location.search);
 let pendingScan = params.get('c') ? { code: params.get('c'), session: params.get('s') } : null;
 if (pendingScan) history.replaceState(null, '', location.pathname);
@@ -221,6 +224,7 @@ function authView(alive, creating) {
   const num = el('input', { autocomplete: 'off' });
   const email = el('input', { type: 'email', autocomplete: 'email', required: true });
   const pass = el('input', { type: 'password', minlength: 8, required: true, autocomplete: creating ? 'new-password' : 'current-password' });
+  const reveal = el('input', { type: 'checkbox', onchange: () => pass.type = reveal.checked ? 'text' : 'password' });
   show(el('section', { class: 'narrow' },
     el('h1', null, creating ? 'Create your account' : 'Sign in'),
     pendingScan && el('p', null, 'Sign in, then scan the class code.'),
@@ -240,9 +244,35 @@ function authView(alive, creating) {
       creating && field('Student ID (staff leave this empty)', num),
       field('Email', email),
       field(creating ? 'Password (at least 8 characters)' : 'Password', pass),
+      el('label', { class: 'check' }, reveal, 'Show password'),
       el('button', { class: 'wide' }, creating ? 'Create account' : 'Sign in')),
-    el('p', null, ''),
+    el('p', { class: 'or' }, 'or'),
+    el('button', { class: 'plain wide', type: 'button', onclick: action(googleLogin) }, 'Continue with Google'),
+    el('p', { class: 'or' }, ''),
     el('button', { class: 'plain wide', onclick: () => go(authView, !creating) }, creating ? 'I already have an account' : 'Create an account')));
+}
+
+async function googleLogin() {
+  // Give a clear message if Google has not been switched on in Supabase yet
+  const settings = await fetch(SUPABASE_URL + '/auth/v1/settings', { headers: { apikey: SUPABASE_KEY } })
+    .then(r => r.ok ? r.json() : null).catch(() => null);
+  if (settings && settings.external && !settings.external.google) throw new Error('Google login is not set up yet. Use your email and password.');
+  const { error } = await db.auth.signInWithOAuth({ provider: 'google',
+    options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+  if (error) throw new Error(error.message);
+}
+
+function studentIdView() {
+  const num = el('input', { autocomplete: 'off', required: true });
+  show(el('section', { class: 'narrow' }, el('h1', null, 'Add your student ID'),
+    el('p', null, 'Your lecturers need it to add you to your courses. Check it carefully.'),
+    el('form', { onsubmit: action(async () => {
+      const value = num.value.trim().toUpperCase();
+      if (!confirm('Save ' + value + ' as your student ID? You cannot change it yourself.')) return;
+      await rpc('set_student_no', { p_no: value }); await start();
+    }) }, field('Student ID', num), el('button', { class: 'wide' }, 'Save student ID')),
+    el('p', null, ''),
+    el('button', { class: 'plain wide', onclick: () => { skippedId = true; start(); } }, 'I am staff, skip this')));
 }
 
 // ---------- student ----------
@@ -706,9 +736,10 @@ async function start() {
   $nav.append(...[
     user.role !== 'student' && link('Classes', lecturerView),
     user.role === 'admin' && link('Admin', adminView),
-    el('button', { class: 'plain', onclick: async () => { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); } }, 'Sign out')
+    el('button', { class: 'plain', onclick: async () => { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); skippedId = false; await start(); } }, 'Sign out')
   ].filter(Boolean));
   const home = user.role === 'admin' ? adminView : user.role === 'lecturer' ? lecturerView : studentView;
+  if (user.role === 'student' && !user.student_no && !skippedId) return go(studentIdView);
   const scan = pendingScan; pendingScan = null;
   if (scan && user.role === 'student') {
     try { return await beginScan(scan); } catch (e) { say(e.message, true); }
@@ -722,8 +753,11 @@ if (!SUPABASE_URL.startsWith('https://')) {
 } else if (!window.supabase || !window.QRCode) {
   show(el('section', null, el('h2', null, 'This page did not load fully'), el('p', null, 'Check your internet connection and refresh.')));
 } else {
+  // A failed Google sign-in returns here with the reason in the address
+  const failed = params.get('error_description') || new URLSearchParams(location.hash.slice(1)).get('error_description');
+  if (failed) history.replaceState(null, '', location.pathname);
   db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-  start().catch(e => show(el('section', null, el('h2', null, 'Something went wrong'), el('p', null, e.message),
+  start().then(() => failed && say('Google sign-in did not work: ' + failed, true)).catch(e => show(el('section', null, el('h2', null, 'Something went wrong'), el('p', null, e.message),
     el('button', { onclick: () => location.reload() }, 'Try again'))));
 }
 </script>
