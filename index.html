@@ -56,7 +56,7 @@ button:disabled{opacity:.55;cursor:wait}
 .tag{display:inline-block;padding:2px 10px;border-radius:20px;font-size:.9rem;font-weight:700;background:var(--soft);text-transform:capitalize}
 .tag.present{background:var(--present-bg);color:var(--present)}
 .tag.pending,.tag.waiting{background:var(--late-bg);color:var(--late)}
-.tag.approved{background:var(--present-bg);color:var(--present)}
+.tag.approved,.tag.checked{background:var(--present-bg);color:var(--present)}
 .tag.rejected{background:var(--absent-bg);color:var(--absent)}
 .notice{border:3px solid var(--sign)}
 .check{display:flex;gap:8px;align-items:center;font-weight:400}
@@ -275,6 +275,241 @@ function studentIdView() {
     el('button', { class: 'plain wide', onclick: () => { skippedId = true; start(); } }, 'I am staff, skip this')));
 }
 
+// ---------- face check ----------
+/* Face detection: pico.js, https://github.com/nenadmarkus/picojs
+
+The MIT License
+
+Copyright (c) 2013 Nenad Markus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+const pico = {};
+pico.unpack_cascade = function(bytes)
+{
+	//
+	const dview = new DataView(new ArrayBuffer(4));
+	/*
+		we skip the first 8 bytes of the cascade file
+		(cascade version number and some data used during the learning process)
+	*/
+	let p = 8;
+	/*
+		read the depth (size) of each tree first: a 32-bit signed integer
+	*/
+	dview.setUint8(0, bytes[p+0]), dview.setUint8(1, bytes[p+1]), dview.setUint8(2, bytes[p+2]), dview.setUint8(3, bytes[p+3]);
+	const tdepth = dview.getInt32(0, true);
+	p = p + 4
+	/*
+		next, read the number of trees in the cascade: another 32-bit signed integer
+	*/
+	dview.setUint8(0, bytes[p+0]), dview.setUint8(1, bytes[p+1]), dview.setUint8(2, bytes[p+2]), dview.setUint8(3, bytes[p+3]);
+	const ntrees = dview.getInt32(0, true);
+	p = p + 4
+	/*
+		read the actual trees and cascade thresholds
+	*/
+	const tcodes_ls = [];
+	const tpreds_ls = [];
+	const thresh_ls = [];
+	for(let t=0; t<ntrees; ++t)
+	{
+		// read the binary tests placed in internal tree nodes
+		Array.prototype.push.apply(tcodes_ls, [0, 0, 0, 0]);
+		Array.prototype.push.apply(tcodes_ls, bytes.slice(p, p+4*Math.pow(2, tdepth)-4));
+		p = p + 4*Math.pow(2, tdepth)-4;
+		// read the prediction in the leaf nodes of the tree
+		for(let i=0; i<Math.pow(2, tdepth); ++i)
+		{
+			dview.setUint8(0, bytes[p+0]), dview.setUint8(1, bytes[p+1]), dview.setUint8(2, bytes[p+2]), dview.setUint8(3, bytes[p+3]);
+			tpreds_ls.push(dview.getFloat32(0, true));
+			p = p + 4;
+		}
+		// read the threshold
+		dview.setUint8(0, bytes[p+0]), dview.setUint8(1, bytes[p+1]), dview.setUint8(2, bytes[p+2]), dview.setUint8(3, bytes[p+3]);
+		thresh_ls.push(dview.getFloat32(0, true));
+		p = p + 4;
+	}
+	const tcodes = new Int8Array(tcodes_ls);
+	const tpreds = new Float32Array(tpreds_ls);
+	const thresh = new Float32Array(thresh_ls);
+	/*
+		construct the classification function from the read data
+	*/
+	function classify_region(r, c, s, pixels, ldim)
+	{
+		 r = 256*r;
+		 c = 256*c;
+		 let root = 0;
+		 let o = 0.0;
+		 const pow2tdepth = Math.pow(2, tdepth) >> 0; // '>>0' transforms this number to int
+
+		 for(let i=0; i<ntrees; ++i)
+		 {
+			let idx = 1;
+			for(let j=0; j<tdepth; ++j)
+				// we use '>> 8' here to perform an integer division: this seems important for performance
+				idx = 2*idx + (pixels[((r+tcodes[root + 4*idx + 0]*s) >> 8)*ldim+((c+tcodes[root + 4*idx + 1]*s) >> 8)]<=pixels[((r+tcodes[root + 4*idx + 2]*s) >> 8)*ldim+((c+tcodes[root + 4*idx + 3]*s) >> 8)]);
+
+			 o = o + tpreds[pow2tdepth*i + idx-pow2tdepth];
+
+			 if(o<=thresh[i])
+				 return -1;
+
+			 root += 4*pow2tdepth;
+		}
+		return o - thresh[ntrees-1];
+	}
+	/*
+		we're done
+	*/
+	return classify_region;
+}
+
+pico.run_cascade = function(image, classify_region, params)
+{
+	const pixels = image.pixels;
+	const nrows = image.nrows;
+	const ncols = image.ncols;
+	const ldim = image.ldim;
+
+	const shiftfactor = params.shiftfactor;
+	const minsize = params.minsize;
+	const maxsize = params.maxsize;
+	const scalefactor = params.scalefactor;
+
+	let scale = minsize;
+	const detections = [];
+
+	while(scale<=maxsize)
+	{
+		const step = Math.max(shiftfactor*scale, 1) >> 0; // '>>0' transforms this number to int
+		const offset = (scale/2 + 1) >> 0;
+
+		for(let r=offset; r<=nrows-offset; r+=step)
+			for(let c=offset; c<=ncols-offset; c+=step)
+			{
+				const q = classify_region(r, c, scale, pixels, ldim);
+				if (q > 0.0)
+					detections.push([r, c, scale, q]);
+			}
+		
+		scale = scale*scalefactor;
+	}
+
+    return detections;
+}
+
+pico.cluster_detections = function(dets, iouthreshold)
+{
+	/*
+		sort detections by their score
+	*/
+	dets = dets.sort(function(a, b) {
+		return b[3] - a[3];
+	});
+	/*
+		this helper function calculates the intersection over union for two detections
+	*/
+	function calculate_iou(det1, det2)
+	{
+		// unpack the position and size of each detection
+		const r1=det1[0], c1=det1[1], s1=det1[2];
+		const r2=det2[0], c2=det2[1], s2=det2[2];
+		// calculate detection overlap in each dimension
+		const overr = Math.max(0, Math.min(r1+s1/2, r2+s2/2) - Math.max(r1-s1/2, r2-s2/2));
+		const overc = Math.max(0, Math.min(c1+s1/2, c2+s2/2) - Math.max(c1-s1/2, c2-s2/2));
+		// calculate and return IoU
+		return overr*overc/(s1*s1+s2*s2-overr*overc);
+	}
+	/*
+		do clustering through non-maximum suppression
+	*/
+	const assignments = new Array(dets.length).fill(0);
+	const clusters = [];
+	for(let i=0; i<dets.length; ++i)
+	{
+		// is this detection assigned to a cluster?
+		if(assignments[i]==0)
+		{
+			// it is not:
+			// now we make a cluster out of it and see whether some other detections belong to it
+			let r=0.0, c=0.0, s=0.0, q=0.0, n=0;
+			for(let j=i; j<dets.length; ++j)
+				if(calculate_iou(dets[i], dets[j])>iouthreshold)
+				{
+					assignments[j] = 1;
+					r = r + dets[j][0];
+					c = c + dets[j][1];
+					s = s + dets[j][2];
+					q = q + dets[j][3];
+					n = n + 1;
+				}
+			// make a cluster representative
+			clusters.push([r/n, c/n, s/n, q]);
+		}
+	}
+
+	return clusters;
+}
+
+// The detector's data file (about 240 KB), loaded only when a student takes a profile photo
+const FACE_FILES = [
+  'https://cdn.jsdelivr.net/gh/nenadmarkus/pico@c2e81f9d23cc11d1a612fd21e4f9de0921a5d0d9/rnt/cascades/facefinder',
+  'https://raw.githubusercontent.com/nenadmarkus/pico/c2e81f9d23cc11d1a612fd21e4f9de0921a5d0d9/rnt/cascades/facefinder'];
+let faceModel;
+function loadFaceModel() {
+  faceModel = faceModel || (async () => {
+    for (const url of FACE_FILES) {
+      try {
+        const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+        const r = await fetch(url, { signal: stop.signal });
+        const data = r.ok ? await r.arrayBuffer() : null;
+        clearTimeout(timer);
+        if (data && data.byteLength > 200000) return pico.unpack_cascade(new Int8Array(data));
+      } catch {}
+    }
+    setTimeout(() => faceModel = null); // try again next time
+    return null;
+  })();
+  return faceModel;
+}
+// How many clear faces are in the photo? null means the check could not run.
+async function countFaces(blob) {
+  try {
+    const model = await loadFaceModel();
+    if (!model) return null;
+    const img = new Image(), url = URL.createObjectURL(blob);
+    img.src = url; await img.decode();
+    const k = Math.min(1, 480 / Math.max(img.width, img.height));
+    const w = Math.round(img.width * k), h = Math.round(img.height * k);
+    const ctx = el('canvas', { width: w, height: h }).getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h); URL.revokeObjectURL(url);
+    const rgba = ctx.getImageData(0, 0, w, h).data, gray = new Uint8Array(w * h);
+    for (let i = 0; i < gray.length; i++) gray[i] = (2 * rgba[4 * i] + 7 * rgba[4 * i + 1] + rgba[4 * i + 2]) / 10;
+    const small = Math.min(w, h);
+    const found = pico.run_cascade({ pixels: gray, nrows: h, ncols: w, ldim: w }, model,
+      { shiftfactor: 0.1, minsize: Math.round(small * 0.18), maxsize: small, scalefactor: 1.1 });
+    return pico.cluster_detections(found, 0.2).filter(d => d[3] > 6).length;
+  } catch { return null; }
+}
+
 // ---------- student ----------
 async function studentView(alive) {
   const [data, mine] = await Promise.all([rpc('student_home'), rpc('me')]);
@@ -296,13 +531,23 @@ async function studentView(alive) {
       el('h2', null, isNew ? 'Notice: profile photo ' + photo : 'My profile photo'),
       el('p', null, photo ? tag(photo) : null, ' ',
         photo === 'approved' ? 'Your lecturer has approved your photo.'
-        : photo === 'waiting' ? 'A lecturer still needs to check your photo.'
+        : photo === 'checked' ? 'The site found your face, so your photo is accepted. A lecturer may look at it later.'
+        : photo === 'waiting' ? 'A lecturer needs to check this photo. You can remove it and take a new one.'
         : photo === 'rejected' ? 'Your photo was not accepted. Take a new one.'
         : 'Add a photo so your lecturer can recognise you.'),
       (!photo || photo === 'rejected') && el('button', { onclick: () => go(profileCameraView) }, 'Take profile photo'), ' ',
+      photo && photo !== 'approved' && el('button', { class: 'danger', onclick: action(removePhoto) }, 'Remove photo'), ' ',
       isNew && el('button', { class: 'plain', onclick: action(async () => {
         await rpc('notice_seen'); user.photo_seen = true; drawPhotoBox();
       }) }, 'OK, got it')].filter(Boolean));
+  }
+  async function removePhoto() {
+    if (!confirm('Remove your profile photo? You can take a new one afterwards.')) return;
+    const old = await rpc('remove_profile_photo');
+    const { data, error } = await db.storage.from('profile-photos').remove([old]);
+    user = await rpc('me'); drawPhotoBox();
+    if (error || !data.length) say('Photo removed from your profile, but the file was not deleted. Tell the admin.', true);
+    else say('Photo removed.');
   }
   const code = el('input', { maxlength: 6, autocapitalize: 'characters', autocomplete: 'off', required: true });
   show(
@@ -393,18 +638,35 @@ async function selfieView(alive, t) {
 }
 
 async function profileCameraView(alive) {
+  loadFaceModel(); // start downloading while the student gets ready
   const area = el('div');
   show(el('section', { class: 'narrow center' }, el('h2', null, 'Your profile photo'),
-    el('p', null, 'Face the camera in good light. Take off sunglasses or anything covering your face, if you can. If you cannot, speak to your lecturer.'),
+    el('p', null, 'Face the camera in good light, with nobody else in the photo. Take off sunglasses or anything covering your face, if you can.'),
     el('p', null, 'Only lecturers of your courses can view it.'), area,
     el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
-  await camera(alive, area, async blob => {
+  async function upload(blob, faceFound) {
     const { data: { session } } = await db.auth.getSession();
     const name = session.user.id + '/' + crypto.randomUUID() + '.jpg';
     const { error } = await db.storage.from('profile-photos').upload(name, blob, { contentType: 'image/jpeg' });
     if (error) throw new Error('Photo upload failed: ' + error.message);
-    await rpc('set_profile_photo', { p_name: name });
-    if (alive()) finished('Profile photo sent', 'waiting', 'A lecturer will check it.');
+    const status = await rpc('set_profile_photo', { p_name: name, p_face: faceFound });
+    if (!alive()) return;
+    if (status === 'checked') finished('Photo accepted', status, 'The site found your face. A lecturer may look at it later.');
+    else finished('Profile photo sent', status, 'A lecturer will check it.');
+  }
+  await camera(alive, area, async blob => {
+    say('Checking your photo...');
+    const faces = await countFaces(blob);
+    if (!alive()) return;
+    $msg.hidden = true;
+    if (faces === 1 || faces === null) return upload(blob, faces === 1);
+    cleanups.forEach(f => f()); cleanups = []; // switch the camera off
+    area.replaceChildren(el('img', { class: 'shot', src: URL.createObjectURL(blob), alt: 'Your photo' }),
+      el('p', null, el('strong', null, faces ? 'There is more than one face. Only you should be in the photo.'
+        : 'The site could not find your face. Move to better light, look at the camera and come a little closer.')),
+      el('button', { class: 'wide', onclick: () => go(profileCameraView) }, 'Take another photo'), el('p', null, ''),
+      el('button', { class: 'plain wide', onclick: action(() => upload(blob, false)) }, 'Send this one to a lecturer instead'),
+      el('p', null, ''));
   });
 }
 
@@ -422,7 +684,8 @@ async function lecturerView(alive) {
     el('option', { value: 'all' }, 'I approve every sign-in'));
   show(
     el('h1', null, 'My classes'),
-    waiting.length ? el('section', null, el('h2', null, 'Profile photos to check: ' + waiting.length),
+    waiting.length ? el('section', null, el('h2', null, 'Profile photos'),
+      el('p', null, photoCounts(waiting)),
       el('button', { onclick: () => go(profilesView) }, 'Check profile photos')) : null,
     el('section', null, el('h2', null, 'Start a class'),
       d.courses.length ? el('form', { onsubmit: action(async () => {
@@ -472,9 +735,13 @@ async function loadPhoto(bucket, path, store, alive) {
   const { data } = await db.storage.from(bucket).download(path);
   if (data && alive()) store.set(path, URL.createObjectURL(data));
 }
+function photoCounts(rows) {
+  const need = rows.filter(r => r.photo_status === 'waiting').length;
+  return need + ' waiting for you. ' + (rows.length - need) + ' accepted by the site, to check only if you have time.';
+}
 async function reviewProfile(r, approve) {
   if (!confirm(approve ? 'Approve this profile photo? Check that it matches ' + r.name + ' or their ID card.'
-    : 'Reject the profile photo of ' + r.name + '? They will need to take a new one.')) return false;
+    : 'Reject the profile photo of ' + r.name + '? They will need to take a new one. Sign-ins already counted stay counted unless you change them.')) return false;
   await rpc('review_profile_photo', { p_student: r.student_id, p_name: r.profile_path, p_approve: approve });
   say(approve ? 'Profile photo approved.' : 'Profile photo rejected. The student can take a new one.');
   return true;
@@ -493,12 +760,13 @@ async function profilesView(alive) {
     if (loaded) boxes.set(box, r);
     return el('div', { class: 'person' },
       loaded ? el('img', { class: 'shot', src: store.get(r.profile_path), alt: 'Profile photo of ' + r.name }) : el('div', { class: 'noimg' }, 'Photo did not load'),
-      el('strong', null, r.name), el('br'), el('span', { class: 'muted' }, r.student_no || ''),
+      el('strong', null, r.name), el('br'), el('span', { class: 'muted' }, r.student_no || ''), el('br'), tag(r.photo_status),
       el('label', { class: 'pick' }, box, 'Select'),
       el('button', { class: 'danger', onclick: action(async () => { if (await reviewProfile(r, false)) await go(profilesView); }) }, 'Reject'));
   };
   show(el('button', { class: 'plain', onclick: () => go(lecturerView) }, 'Back to my classes'), el('p', null, ''),
-    el('section', null, el('h1', null, 'Profile photos to check: ' + all.length),
+    el('section', null, el('h1', null, 'Check profile photos'),
+      all.length ? el('p', null, photoCounts(all)) : null,
       el('p', null, 'Hide this screen from students. Look through the photos, reject any wrong ones, then approve the rest together. If you are unsure who someone is, leave them unselected and check their ID card.'),
       waiting.length ? [el('div', { class: 'row' },
         el('button', { class: 'plain', onclick: () => boxes.forEach((r, b) => b.checked = true) }, 'Select all shown'),
@@ -509,7 +777,7 @@ async function profilesView(alive) {
           for (const r of chosen) await rpc('review_profile_photo', { p_student: r.student_id, p_name: r.profile_path, p_approve: true });
           await go(profilesView); say(chosen.length + ' approved.');
         }) }, 'Approve selected')), el('p', null, ''), el('div', { class: 'people' }, waiting.map(card))]
-      : el('p', { class: 'muted' }, 'No profile photos are waiting.')));
+      : el('p', { class: 'muted' }, 'No profile photos to check.')));
 }
 
 async function sessionView(alive, id) {
@@ -548,7 +816,7 @@ async function sessionView(alive, id) {
       } }, 'Pick 3 random names'), picks),
     el('section', null, el('h2', null, 'Students'), counts,
       el('p', null, d.review_mode === 'all' ? 'Each sign-in counts only after you approve it.'
-        : 'Students with an approved profile photo are counted automatically. A random few, and students without an approved photo, wait for you.'),
+        : 'Students with an accepted profile photo are counted automatically. A random few, and students without an accepted photo, wait for you.'),
       el('p', null, 'Turn off or disconnect the projector before showing photos.'),
       !d.can_review && el('p', null, 'Only lecturers of this course can view photos and approve or mark attendance.'),
       d.can_review && el('p', null, el('button', { class: 'plain', onclick: action(async e => {
@@ -594,13 +862,13 @@ async function sessionView(alive, id) {
     const key = JSON.stringify([d.roster, isOpen(), photos.size, showPhotos]);
     if (key === lastList) return;
     lastList = key;
-    const ready = showPhotos && d.can_review ? d.roster.filter(r => r.status === 'pending' && r.photo_status === 'approved'
+    const ready = showPhotos && d.can_review ? d.roster.filter(r => r.status === 'pending' && ['checked', 'approved'].includes(r.photo_status)
       && photos.has(r.photo_path) && photos.has(r.profile_path)) : [];
     bulk.replaceChildren(...(ready.length ? [el('button', { onclick: action(async () => {
       if (!confirm('Approve ' + ready.length + ' sign-ins? Reject any wrong photos first.')) return;
       for (const r of ready) await rpc('approve_attendance', { p_session: id, p_student: r.student_id });
       await refresh(); say(ready.length + ' approved.');
-    }) }, 'Approve all with approved profiles (' + ready.length + ')')] : []));
+    }) }, 'Approve all with accepted profiles (' + ready.length + ')')] : []));
     // Waiting students come first
     const ordered = [...d.roster].sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
     list.replaceChildren(...(ordered.length ? ordered.map(r => el('div', { class: 'person' },
@@ -614,9 +882,9 @@ async function sessionView(alive, id) {
       d.can_review && el('div', null,
         r.status === 'pending' && showPhotos && photos.has(r.photo_path) && el('button', { onclick: action(() => approve(r)) }, 'Approve'),
         el('button', { class: 'plain', onclick: () => review(r) }, r.status === 'pending' ? 'Reject or change' : r.photo_path ? 'Review' : 'Mark by hand'),
-        showPhotos && r.photo_status === 'waiting' && photos.has(r.profile_path) && el('button', { class: 'plain', onclick: action(async () => {
+        showPhotos && ['waiting', 'checked'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'plain', onclick: action(async () => {
           if (await reviewProfile(r, true)) await refresh(); }) }, 'Approve profile photo'),
-        showPhotos && ['waiting', 'approved'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'danger', onclick: action(async () => {
+        showPhotos && ['waiting', 'checked', 'approved'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'danger', onclick: action(async () => {
           if (await reviewProfile(r, false)) await refresh(); }) }, 'Reject profile photo'))))
       : [el('p', { class: 'muted' }, 'No students are registered for this course yet.')]));
   }
@@ -625,12 +893,12 @@ async function sessionView(alive, id) {
       photos.has(path) ? el('img', { src: photos.get(path), alt: label + ' of ' + r.name, onclick: e => popup(el('h2', null, label + ': ' + r.name), el('img', { class: 'shot', src: e.target.src, alt: label })) })
         : el('div', { class: 'noimg' }, missing),
       el('figcaption', null, label));
-    const profileLabel = r.photo_status === 'approved' ? 'Profile, approved' : r.photo_status === 'waiting' ? 'Profile, not checked' : r.photo_status === 'rejected' ? 'Profile, rejected' : 'Profile';
+    const profileLabel = r.photo_status === 'approved' ? 'Profile, approved' : r.photo_status === 'checked' ? 'Profile, site checked' : r.photo_status === 'waiting' ? 'Profile, not checked' : r.photo_status === 'rejected' ? 'Profile, rejected' : 'Profile';
     return el('div', { class: 'pair' }, side(r.profile_path, profileLabel, 'No profile photo'),
       side(r.photo_path, 'Sign-in', r.photo_path ? 'Not available' : 'No sign-in photo'));
   }
   async function approve(r) {
-    if (r.photo_status !== 'approved' && !confirm(r.name + ' has no approved profile photo. Have you checked who they are, for example with their ID card?')) return;
+    if (!['checked', 'approved'].includes(r.photo_status) && !confirm(r.name + ' has no accepted profile photo. Have you checked who they are, for example with their ID card?')) return;
     await rpc('approve_attendance', { p_session: id, p_student: r.student_id });
     await refresh(); say(r.name + ' approved.');
   }
