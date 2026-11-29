@@ -231,7 +231,7 @@ function authView(alive, creating) {
     el('form', { onsubmit: action(async () => {
       if (creating) {
         const { data, error } = await db.auth.signUp({ email: email.value.trim(), password: pass.value,
-          options: { data: { full_name: name.value.trim(), student_no: num.value.trim() } } });
+          options: { data: { full_name: name.value.trim(), name_typed: 'true', student_no: num.value.trim() } } });
         if (error) throw new Error(/database/i.test(error.message) ? 'Account not created. That student ID may already be registered.' : error.message);
         if (!data.session) { say('Check your email to confirm your account, then sign in.'); return go(authView); }
       } else {
@@ -260,6 +260,17 @@ async function googleLogin() {
   const { error } = await db.auth.signInWithOAuth({ provider: 'google',
     options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
   if (error) throw new Error(error.message);
+}
+
+function nameView() {
+  const name = el('input', { autocomplete: 'name', maxlength: 80, required: true });
+  show(el('section', { class: 'narrow' }, el('h1', null, 'Your full name'),
+    el('p', null, 'Type your first name and surname as your school knows them. Lecturers see this on the attendance list.'),
+    el('form', { onsubmit: action(async () => {
+      const value = name.value.trim().replace(/\s+/g, ' ');
+      if (!confirm('Save "' + value + '" as your name? Only the admin can change it afterwards.')) return;
+      await rpc('set_full_name', { p_name: value }); await start();
+    }) }, field('Full name', name), el('button', { class: 'wide' }, 'Save my name'))));
 }
 
 function studentIdView(alive, email) {
@@ -977,6 +988,11 @@ async function adminView(alive) {
       } }, ['student', 'lecturer', 'admin'].map(r => el('option', { value: r }, r)));
       role.value = u.role; role.style.width = 'auto';
       return el('div', { class: 'item' }, el('div', null, el('strong', null, u.name), el('br'), u.email + (u.student_no ? ', ' + u.student_no : '')), role,
+        el('button', { class: 'plain', onclick: action(async () => {
+          const value = prompt('Full name for ' + u.email, u.name === 'No name yet' ? '' : u.name);
+          if (value === null) return;
+          await rpc('admin_set_name', { p_user: u.id, p_name: value }); await reload('Name saved.');
+        }) }, 'Change name'),
         el('button', { class: 'plain', disabled: !u.has_phone, onclick: action(async () => {
           if (!confirm('Reset the linked phone for ' + u.name + '?')) return;
           await rpc('admin_reset_phone', { p_user: u.id }); await reload('Phone reset. The next sign-in links the new phone.');
@@ -1015,6 +1031,7 @@ async function start() {
     el('button', { class: 'plain', onclick: async () => { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); } }, 'Sign out')
   ].filter(Boolean));
   const home = user.role === 'admin' ? adminView : user.role === 'lecturer' ? lecturerView : studentView;
+  if (!user.name_confirmed) return go(nameView);
   if (user.role === 'student' && !user.student_no) return go(studentIdView, session.user.email);
   const scan = pendingScan; pendingScan = null;
   if (scan && user.role === 'student') {
