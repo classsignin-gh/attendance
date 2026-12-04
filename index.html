@@ -116,7 +116,12 @@ document.querySelector('.brand').textContent = SCHOOL_NAME;
 let db, user, cleanups = [], viewNo = 0;
 const params = new URLSearchParams(location.search);
 let pendingScan = params.get('c') ? { code: params.get('c'), session: params.get('s') } : null;
-if (pendingScan) history.replaceState(null, '', location.pathname);
+// Keep a scanned code while the person signs in, including through Google
+try {
+  if (pendingScan) sessionStorage.setItem('scan', JSON.stringify(pendingScan));
+  else pendingScan = JSON.parse(sessionStorage.getItem('scan'));
+} catch {}
+if (params.get('c')) history.replaceState(null, '', location.pathname);
 
 // ---------- day and night theme ----------
 const $theme = document.getElementById('theme');
@@ -227,7 +232,7 @@ function authView(alive, creating) {
   const reveal = el('input', { type: 'checkbox', onchange: () => pass.type = reveal.checked ? 'text' : 'password' });
   show(el('section', { class: 'narrow' },
     el('h1', null, creating ? 'Create your account' : 'Sign in'),
-    pendingScan && el('p', null, 'Sign in, then scan the class code.'),
+    pendingScan && el('p', null, 'Sign in, then join your class.'),
     el('form', { onsubmit: action(async () => {
       if (creating) {
         const { data, error } = await db.auth.signUp({ email: email.value.trim(), password: pass.value,
@@ -565,17 +570,23 @@ async function studentView(alive) {
     if (error || !data.length) say('Photo removed from your profile, but the file was not deleted. Tell the admin.', true);
     else say('Photo removed.');
   }
-  const code = el('input', { maxlength: 6, autocapitalize: 'characters', autocomplete: 'off', required: true });
+  const find = el('input', { type: 'search', autocomplete: 'off', placeholder: 'For example CS101 or AC28' });
+  const openList = el('div');
+  function drawOpen() {
+    const q = find.value.trim().toLowerCase().replace(/\s+/g, '');
+    const rows = data.open.filter(s => !q || (s.course + s.name + s.room).toLowerCase().replace(/\s+/g, '').includes(q));
+    openList.replaceChildren(...(rows.length ? rows.map(s => el('div', { class: 'item' },
+      el('div', null, el('strong', null, s.course + ' ' + s.name), el('br'), 'Started ' + clock(s.starts_at) + ', closes ' + clock(s.closes_at)),
+      s.status ? tag(s.status) : el('button', { onclick: () => go(joinView, s) }, 'Join')))
+      : [el('p', { class: 'muted' }, 'No open class matches. Check the spelling, or ask your lecturer if the class has started.')]));
+  }
+  find.addEventListener('input', drawOpen);
   show(
     el('h1', null, 'Hello, ' + user.name),
     photoBox,
-    el('section', null, el('h2', null, 'Classes open now'),
-      data.open.length ? data.open.map(s => el('div', { class: 'item' },
-        el('div', null, el('strong', null, s.course + ' ' + s.name), el('br'), 'Started ' + clock(s.starts_at) + ', closes ' + clock(s.closes_at)),
-        el('span', { class: 'sign' }, s.room), s.status ? tag(s.status) : tag()))
-      : el('p', { class: 'muted' }, 'No sign-in is open for your courses right now.'),
-      el('form', { class: 'row', onsubmit: action(async () => { await beginScan({ code: code.value }); }) },
-        field('Scan the QR code with your camera, or type the code', code), el('button', null, 'Continue')),
+    el('section', null, el('h2', null, 'Find your class'),
+      field('Search by course code, name or room', find),
+      data.open.length ? openList : el('p', { class: 'muted' }, 'No sign-in is open for your courses right now.'),
       el('p', null, ''),
       el('button', { class: 'plain', onclick: () => go(studentView) }, 'Refresh')),
     el('section', null, el('h2', null, 'My attendance'),
@@ -584,9 +595,28 @@ async function studentView(alive) {
       : el('p', { class: 'muted' }, 'Your past classes will appear here.')));
 }
 
-async function beginScan(scan) {
-  const t = await rpc('begin_checkin', { p_code: scan.code, p_device: deviceId(), p_session: scan.session || null });
-  await go(selfieView, t);
+// Asks the phone where it is. Returns {} if the person says no.
+function whereAmI() {
+  return new Promise(done => {
+    if (!navigator.geolocation) return done({});
+    navigator.geolocation.getCurrentPosition(
+      p => done({ p_lat: p.coords.latitude, p_lng: p.coords.longitude, p_acc: p.coords.accuracy }),
+      () => done({}), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+function joinView(alive, cls) {
+  const room = el('input', { autocapitalize: 'characters', autocomplete: 'off', required: true, placeholder: 'For example AC28' });
+  const no = el('input', { autocapitalize: 'characters', autocomplete: 'off', required: true, value: user.student_no || '' });
+  show(el('section', { class: 'narrow' }, el('h1', null, cls.course + ' ' + cls.name),
+    el('p', null, 'Type the room code from the sign on the wall of your classroom, and your student ID. The site will then ask for your location, to check that you are at school.'),
+    el('form', { onsubmit: action(async () => {
+      say('Checking your location...');
+      const where = await whereAmI();
+      const t = await rpc('join_class', { p_session: cls.id, p_room: room.value, p_student_no: no.value, p_device: deviceId(), ...where });
+      $msg.hidden = true;
+      await go(selfieView, t);
+    }) }, field('Room code', room), field('Student ID', no), el('button', { class: 'wide' }, 'Join class')),
+    el('p', null, ''), el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
 }
 
 // Opens the front camera inside `area`, then hands the photo to `send`
@@ -628,13 +658,38 @@ function finished(title, label, text) {
     el('button', { class: 'wide', onclick: () => go(studentView) }, 'Done')));
 }
 
+// Classroom check: the photo should show furniture (chairs, tables, benches) as well as a person.
+// Uses TensorFlow.js with the COCO-SSD detector, loaded only when a student takes the sign-in photo.
+const SCENE_FILES = ['https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js',
+  'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js'];
+let sceneModel;
+function addScript(src) {
+  return new Promise((ok, no) => { const x = el('script', { src, onload: ok, onerror: () => { x.remove(); no(); } }); document.head.append(x); });
+}
+function loadSceneModel() {
+  sceneModel = sceneModel || (async () => {
+    try { for (const f of SCENE_FILES) if (!window.cocoSsd) await addScript(f); return await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
+    catch { setTimeout(() => sceneModel = null); return null; }
+  })();
+  return sceneModel;
+}
+async function classroomInPhoto(blob) {
+  try {
+    const model = await Promise.race([loadSceneModel(), new Promise(r => setTimeout(() => r(null), 12000))]);
+    if (!model) return null;
+    const img = new Image(), url = URL.createObjectURL(blob); img.src = url; await img.decode();
+    const found = await model.detect(img, 20, 0.35); URL.revokeObjectURL(url);
+    return found.some(f => ['chair', 'dining table', 'bench', 'couch', 'desk'].includes(f.class));
+  } catch { return null; }
+}
+
 async function selfieView(alive, t) {
   const area = el('div'), left = el('strong');
   const deadline = Date.now() + t.seconds * 1000;
   show(el('section', { class: 'narrow center' },
     el('h2', null, t.course), el('p', null, 'Your class is in'), el('p', null, el('span', { class: 'sign big' }, t.room)),
     el('p', { class: 'tip' }, t.instruction),
-    el('p', null, 'Make sure your face and the ' + t.room + ' sign are both in the photo.'),
+    el('p', null, 'Show your face with the classroom behind you, with tables and chairs in view.'),
     el('p', null, 'Time left: ', left), area,
     el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
   const tick = () => {
@@ -643,10 +698,12 @@ async function selfieView(alive, t) {
     if (!s) { say('Time ran out. Scan the code again.', true); go(studentView); }
   };
   tick(); every(500, tick);
+  loadSceneModel();
   await camera(alive, area, async blob => {
+    const scene = await classroomInPhoto(blob); // true, false, or null when the check could not run
     const { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' });
     if (error && !/exist|duplicate/i.test(error.message)) throw new Error('Photo upload failed: ' + error.message);
-    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId() });
+    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), p_scene: scene });
     if (!alive()) return;
     if (status === 'pending') finished('Sign-in sent', status, 'Your attendance counts after your lecturer approves it.');
     else finished('You are signed in', status, 'Your lecturer can still check your photo.');
@@ -698,6 +755,18 @@ async function lecturerView(alive) {
   const close = el('input', { type: 'number', min: 30, max: 480, value: 30, required: true });
   const mode = el('select', null, el('option', { value: 'auto' }, 'Automatically, with random checks (saves time)'),
     el('option', { value: 'all' }, 'I approve every sign-in'));
+  const findClass = el('input', { type: 'search', autocomplete: 'off', placeholder: 'For example AC28 or CS101' });
+  const recent = el('div');
+  function drawRecent() {
+    const q = findClass.value.trim().toLowerCase().replace(/\s+/g, '');
+    const rows = d.sessions.filter(s => !q || (s.room + s.course).toLowerCase().replace(/\s+/g, '').includes(q));
+    recent.replaceChildren(...(rows.length ? rows.map(s => el('div', { class: 'item' },
+      el('div', null, el('strong', null, s.course), ' ', tag(s.is_open ? 'open' : 'closed'), el('br'), when(s.starts_at) + ', ' + s.signed_in + ' signed in'),
+      el('span', { class: 'sign' }, s.room),
+      el('button', { class: 'plain', onclick: () => go(sessionView, s.id) }, 'View class')))
+      : [el('p', { class: 'muted' }, 'No class matches.')]));
+  }
+  findClass.addEventListener('input', drawRecent); drawRecent();
   show(
     el('h1', null, 'My classes'),
     waiting.length ? el('section', null, el('h2', null, 'Profile photos'),
@@ -713,13 +782,9 @@ async function lecturerView(alive) {
         el('p', null, ''),
         field('How sign-ins count', mode),
         el('div', { class: 'row' }, field('Class length (minutes)', length), field('Sign-in closes after (minutes)', close), el('button', null, 'Start class')))
-      : el('p', { class: 'muted' }, 'You have no courses yet. Ask the admin to add you to one.')),
-    el('section', null, el('h2', null, 'Recent classes'),
-      d.sessions.length ? d.sessions.map(s => el('div', { class: 'item' },
-        el('div', null, el('strong', null, s.course), ' ', tag(s.is_open ? 'open' : 'closed'), el('br'), when(s.starts_at) + ', ' + s.signed_in + ' signed in'),
-        el('span', { class: 'sign' }, s.room),
-        el('button', { class: 'plain', onclick: () => go(sessionView, s.id) }, 'View class')))
-      : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
+      : el('p', { class: 'muted' }, user.role === 'admin' ? 'You have no courses yet. Add one under Admin.' : 'You have no courses yet. Ask the admin to add you to one.')),
+    el('section', null, el('h2', null, 'Find a class'),
+      d.sessions.length ? [field('Search by room code, course or name', findClass), recent] : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
     d.courses.length ? el('section', null, el('h2', null, 'Course reports'),
       d.courses.map(c => el('div', { class: 'item' }, el('strong', null, c.code + ' ' + c.name),
         el('button', { class: 'plain', onclick: action(async () => {
@@ -952,6 +1017,7 @@ async function adminView(alive) {
   if (!alive()) return;
   const reload = async text => { say(text); await go(adminView); };
   const room = el('input', { placeholder: 'AC28', required: true });
+  const radius = el('input', { type: 'number', min: 50, max: 5000, value: 300 });
   const ccode = el('input', { required: true }), cname = el('input', { required: true });
 
   const courseBlock = c => {
@@ -1003,8 +1069,19 @@ async function adminView(alive) {
 
   show(el('h1', null, 'Admin'),
     el('section', null, el('h2', null, 'Class QR code'),
-      el('p', null, 'Each class has its own code, which changes every 30 seconds. Add a room and a course below, then start a class to show the code.'),
+      el('p', null, 'Each class gets its own code. Add a room and a course below, then start a class to show the code.'),
       el('button', { onclick: () => go(lecturerView) }, 'Start a class')),
+    el('section', null, el('h2', null, 'School location'),
+      el('p', null, d.location ? 'Set. Students must be within ' + d.location.radius_m + ' metres of it to sign in.'
+        : 'Not set. Anyone can sign in from anywhere until you set it.'),
+      el('p', null, 'Stand inside the school, press the button, then choose how far from that spot students may be.'),
+      el('div', { class: 'row' }, field('Allowed distance (metres)', radius),
+        el('button', { type: 'button', onclick: action(async () => {
+          const w = await whereAmI();
+          if (w.p_lat === undefined) throw new Error('Allow location access in your browser, then try again.');
+          await rpc('admin_set_location', { p_lat: w.p_lat, p_lng: w.p_lng, p_radius: Number(radius.value) });
+          await reload('School location saved.');
+        }) }, 'Use my current location'))),
     el('section', null, el('h2', null, 'Rooms'),
       el('div', { class: 'counts' }, d.rooms.map(r => el('span', { class: 'sign' }, r))),
       el('form', { class: 'row', onsubmit: action(async () => { await rpc('admin_add_room', { p_code: room.value }); await reload('Room added.'); }) },
@@ -1034,8 +1111,10 @@ async function start() {
   if (!user.name_confirmed) return go(nameView);
   if (user.role === 'student' && !user.student_no) return go(studentIdView, session.user.email);
   const scan = pendingScan; pendingScan = null;
+  try { sessionStorage.removeItem('scan'); } catch {}
   if (scan && user.role === 'student') {
-    try { return await beginScan(scan); } catch (e) { say(e.message, true); }
+    const open = scan.session && (await rpc('student_home')).open.find(x => x.id === scan.session);
+    if (open && !open.status) return go(joinView, open);
   }
   return go(home);
 }
