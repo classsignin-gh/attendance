@@ -570,12 +570,12 @@ async function studentView(alive) {
     if (error || !data.length) say('Photo removed from your profile, but the file was not deleted. Tell the admin.', true);
     else say('Photo removed.');
   }
-  const codeBox = el('input', { autocapitalize: 'characters', autocomplete: 'off', required: true, placeholder: 'For example 7K2M9Q' });
+  const codeBox = el('input', { inputmode: 'numeric', maxlength: 4, autocomplete: 'off', required: true, placeholder: 'For example 4829' });
   show(
     el('h1', null, 'Hello, ' + user.name),
     photoBox,
     el('section', null, el('h2', null, 'Join your class'),
-      el('p', null, 'Scan the QR code on your lecturer\'s screen, or type the code shown next to it.'),
+      el('p', null, 'Scan the QR code on your lecturer\'s screen, or type the 4 numbers shown next to it.'),
       el('form', { class: 'row', onsubmit: action(() => joinWithCode(codeBox.value)) },
         field('Class code', codeBox), el('button', null, 'Join class')),
       data.open.some(s => !s.status) ? null : el('p', { class: 'muted' }, 'Your lecturer has not opened a sign-in for you yet.')),
