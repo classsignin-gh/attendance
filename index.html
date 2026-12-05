@@ -739,9 +739,10 @@ async function lecturerView(alive) {
   const close = el('input', { type: 'number', min: 30, max: 480, value: 30, required: true });
   const mode = el('select', null, el('option', { value: 'auto' }, 'Automatically, with random checks (saves time)'),
     el('option', { value: 'all' }, 'I approve every sign-in'));
+  const addLec = el('select', null, el('option', { value: '' }, 'Nobody'), (d.lecturers || []).map(l => el('option', { value: l.email }, l.name + ' (' + l.email + ')')));
   const meters = el('input', { type: 'number', min: 20, max: 5000, value: 100, required: true });
   const inviteBox = el('div');
-  const joinSearch = el('input', { type: 'search', autocomplete: 'off', placeholder: 'For example CS101' }), joinResults = el('div');
+  const joinSearch = el('input', { type: 'search', autocomplete: 'off', placeholder: 'Course, class code or room' }), joinResults = el('div');
   let searchTimer;
   joinSearch.addEventListener('input', () => {
     clearTimeout(searchTimer);
@@ -785,8 +786,8 @@ async function lecturerView(alive) {
       el('p', null, photoCounts(waiting)),
       el('button', { onclick: () => go(profilesView) }, 'Check profile photos')) : null,
     el('section', null, el('h2', null, 'Join a class'),
-      el('p', null, 'Search for the course you teach. The admin of that course gets your request and decides.'),
-      field('Search by course code or name', joinSearch), joinResults),
+      el('p', null, 'Search by course code, course name, room, or the class code next to the QR code. The admin of that course gets your request and decides.'),
+      field('Find the class', joinSearch), joinResults),
     el('section', null, el('h2', null, 'Start a class'),
       d.courses.length ? el('form', { onsubmit: action(async () => {
         say('Checking where you are...');
@@ -796,11 +797,15 @@ async function lecturerView(alive) {
         const id = await rpc('start_session', { p_course: Number(course.value), p_room: room.value,
           p_starts: new Date(starts.value).toISOString(), p_length: Number(length.value), p_close: Number(close.value), p_review: mode.value,
           p_lat: w.p_lat, p_lng: w.p_lng, p_radius: Number(meters.value) });
+        if (addLec.value) {
+          try { await rpc('admin_add_lecturer', { p_course: Number(course.value), p_email: addLec.value }); say('Invitation sent to the lecturer.'); } catch (e) { say(e.message, true); }
+        }
         await go(sessionView, id);
       }) },
         el('div', { class: 'row' }, field('Course', course), field('Room', room), field('Class starts', starts)),
         el('p', null, ''),
         field('How sign-ins count', mode),
+        user.role === 'admin' ? field('Add a lecturer to this class (optional)', addLec) : null,
         field('Students may be this far from you (metres). Others wait for approval.', meters),
         el('div', { class: 'row' }, field('Class length (minutes)', length), field('Sign-in closes after (minutes)', close), el('button', null, 'Start class')))
       : el('p', { class: 'muted' }, user.role === 'admin' ? 'You have no courses yet. Add one under Admin.' : 'You have no courses yet. Ask the admin to add you to one.')),
