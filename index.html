@@ -672,7 +672,6 @@ async function selfieView(alive, t) {
   show(el('section', { class: 'narrow center' },
     el('h2', null, t.course), el('p', null, 'Your class is in'), el('p', null, el('span', { class: 'sign big' }, t.room)),
     el('p', { class: 'tip' }, t.instruction),
-    t.outside ? el('p', { class: 'tip' }, 'You seem to be outside the class area. You can still sign in, but your lecturer must approve it.') : null,
     el('p', null, 'Show your face with the classroom behind you, with tables and chairs in view.'),
     el('p', null, 'Time left: ', left), area,
     el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
@@ -898,6 +897,24 @@ async function sessionView(alive, id) {
   const bulk = el('p'), counts = el('div', { class: 'counts' }), list = el('div', { class: 'people' }), check = el('p'), picks = el('p');
   const minutes = el('input', { type: 'number', min: 30, max: d.length_minutes, value: d.close_minutes });
   const head = el('input', { type: 'number', min: 0, value: d.headcount ?? '' });
+  const addFind = el('input', { type: 'search', autocomplete: 'off', placeholder: 'At least 3 letters or numbers' }), addResults = el('div');
+  const addStatus = el('select', null, el('option', { value: 'present' }, 'Present'), el('option', { value: 'late' }, 'Late'));
+  const addReason = el('select', null, ['Out of range', 'Dead or missing phone', 'No internet', 'Camera problem', 'Other problem'].map(x => el('option', null, x)));
+  let addTimer;
+  addFind.addEventListener('input', () => {
+    clearTimeout(addTimer);
+    addTimer = setTimeout(async () => {
+      if (addFind.value.trim().length < 3) return addResults.replaceChildren();
+      const rows = await rpc('find_student', { p_q: addFind.value });
+      addResults.replaceChildren(...(rows.length ? rows.map(r => el('div', { class: 'item' },
+        el('div', null, el('strong', null, r.name), el('br'), r.student_no),
+        el('button', { onclick: action(async () => {
+          await rpc('add_manually', { p_session: id, p_student: r.id, p_status: addStatus.value, p_reason: addReason.value });
+          say(r.name + ' added.'); addFind.value = ''; addResults.replaceChildren(); await refresh();
+        }) }, 'Add')))
+        : [el('p', { class: 'muted' }, 'No student matches. They need an account with a student ID first.')]));
+    }, 300);
+  });
   const controls = el('div', null,
     el('form', { class: 'row', onsubmit: action(async () => {
       await rpc('set_closing', { p_session: id, p_minutes: Number(minutes.value) }); await refresh(); say('Closing time changed.');
@@ -922,6 +939,10 @@ async function sessionView(alive, id) {
         for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
         picks.textContent = pool.length ? 'Call these names: ' + pool.slice(0, 3).map(r => r.name).join(', ') : 'Nobody has signed in yet.';
       } }, 'Pick 3 random names'), picks),
+    d.can_review ? el('section', null, el('h2', null, 'Add a student by hand'),
+      el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
+      field('Search by name or student ID', addFind),
+      el('div', { class: 'row' }, field('Add as', addStatus), field('Why they could not sign in', addReason)), addResults) : null,
     el('section', null, el('h2', null, 'Students'), counts,
       el('p', null, d.review_mode === 'all' ? 'Each sign-in counts only after you approve it.'
         : 'Students with an accepted profile photo are counted automatically. A random few, and students without an accepted photo, wait for you.'),
