@@ -92,6 +92,14 @@ summary{cursor:pointer;font-weight:700}
 video+button{margin:10px 0}
 #nav{gap:6px}
 header button{font-size:.9rem;padding:6px 10px}
+header .bar{position:relative}
+.avatarbtn{padding:0!important;border:3px solid var(--ink)!important;border-radius:50%!important;width:46px;height:46px;overflow:hidden;background:var(--soft)!important;display:grid;place-items:center}
+.avatar{width:100%;height:100%;object-fit:cover;display:block}
+.avatar.ini{display:grid;place-items:center;font:700 1rem Verdana,sans-serif;color:var(--ink)}
+.menu{position:absolute;right:16px;top:calc(100% + 4px);width:260px;background:var(--white);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.3);padding:12px;z-index:30}
+.menu[hidden]{display:none}
+.menu button{width:100%;margin-top:8px;font-size:1rem}
+.seg{display:flex;gap:6px;margin:6px 0 4px}.seg button{margin:0;flex:1}
 @media(max-width:700px){.live{grid-template-columns:1fr}.code{font-size:2.4rem}.bar{gap:6px}.brand{font-size:1.15rem}}
 </style>
 </head>
@@ -540,6 +548,8 @@ async function studentView(alive) {
   drawPhotoBox();
   // Check for the lecturer's answer while the page is open, without clearing the code box
   every(15000, async () => {
+    const home = await rpc('student_home');
+    if (alive() && home.notices.length > data.notices.length) { await go(studentView); say('Your lecturer added you to a class.'); return; }
     const latest = await rpc('me');
     if (!alive() || (latest.photo_status === user.photo_status && latest.photo_seen === user.photo_seen)) return;
     user = latest; drawPhotoBox();
@@ -574,6 +584,9 @@ async function studentView(alive) {
   show(
     el('h1', null, 'Hello, ' + user.name),
     photoBox,
+    data.notices.map(n => el('section', null, el('h2', null, 'Added by your lecturer'),
+      el('p', null, 'You have been added manually to ' + n.course + ' as ' + n.status + '.'),
+      el('button', { onclick: action(async () => { await rpc('attendance_notice_seen', { p_session: n.session }); await go(studentView); }) }, 'OK, got it'))),
     el('section', null, el('h2', null, 'Join your class'),
       el('p', null, 'Scan the QR code on your lecturer\'s screen, or type the 4 numbers shown next to it.'),
       el('form', { class: 'row', onsubmit: action(() => joinWithCode(codeBox.value)) },
@@ -596,6 +609,9 @@ function whereAmI() {
 }
 // The student scanned the QR code or typed the code. The site asks where the phone is, then for the selfie.
 async function joinWithCode(code, session) {
+  if (!user.photo_path || user.photo_status === 'rejected') { await go(profileCameraView); throw new Error('Add your profile photo first, then join the class.'); }
+  if (!user.face_ok && !(await askFaceConsent())) throw new Error('You said No to face matching, so you cannot sign in. Join again and pick Yes when you are ready.');
+  loadMatchModel().catch(() => {});
   say('Checking your location...');
   const where = await whereAmI();
   const t = await rpc('begin_checkin', { p_code: code, p_device: deviceId(), p_session: session || null, ...where });
@@ -649,6 +665,63 @@ let sceneModel;
 function addScript(src) {
   return new Promise((ok, no) => { const x = el('script', { src, onload: ok, onerror: () => { x.remove(); no(); } }); document.head.append(x); });
 }
+// Face matching, done on the phone: no face data is sent anywhere or saved
+const MATCH_SCRIPT = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js';
+const MATCH_MODELS = ['https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/', 'https://cdn.jsdelivr.net/gh/vladmandic/face-api@1.7.12/model/'];
+let matchModel, ownDescriptor;
+function loadMatchModel() {
+  matchModel = matchModel || (async () => {
+    if (!window.faceapi) await addScript(MATCH_SCRIPT);
+    const fa = window.faceapi;
+    for (const base of MATCH_MODELS) {
+      try {
+        await Promise.all([fa.nets.tinyFaceDetector.loadFromUri(base), fa.nets.faceLandmark68TinyNet.loadFromUri(base), fa.nets.faceRecognitionNet.loadFromUri(base)]);
+        return fa;
+      } catch {}
+    }
+    throw new Error('x');
+  })();
+  matchModel.catch(() => { matchModel = null; });
+  return matchModel;
+}
+async function faceOf(blob) {
+  const fa = await Promise.race([loadMatchModel(), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 45000))]);
+  const img = new Image(), url = URL.createObjectURL(blob); img.src = url; await img.decode();
+  try {
+    const found = await fa.detectSingleFace(img, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 })).withFaceLandmarks(true).withFaceDescriptor();
+    return found ? found.descriptor : null;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function profileFace() {
+  if (!user.photo_path) throw new Error('Add your profile photo first. Tap your picture at the top, then Change my photo.');
+  if (ownDescriptor && ownDescriptor.path === user.photo_path) return ownDescriptor.face;
+  const { data, error } = await db.storage.from('profile-photos').download(user.photo_path);
+  if (error) throw new Error('Your profile photo could not be loaded. Try again.');
+  const face = await faceOf(data);
+  if (!face) throw new Error('No face was found in your profile photo. Take a new profile photo.');
+  ownDescriptor = { path: user.photo_path, face };
+  return face;
+}
+async function faceMatches(blob) {
+  let mine, now;
+  try { [mine, now] = await Promise.all([profileFace(), faceOf(blob)]); }
+  catch (e) { throw new Error(/photo/i.test(e.message) ? e.message : 'Face matching could not start. Check your internet and try again.'); }
+  if (!now) throw new Error('No face was found. Take another picture.');
+  return window.faceapi.euclideanDistance(mine, now) < 0.55;
+}
+// The student must say yes before the site matches their face. No means no sign-in; they can answer again any time.
+function askFaceConsent() {
+  return new Promise(done => {
+    const box = popup(el('h2', null, 'Match your face?'),
+      el('p', null, 'The site would like to match your face with your profile photo. This happens on your phone. If it matches, you are signed in automatically.'),
+      el('p', null, 'If you say No, you cannot sign in. You can try again whenever you want and pick Yes.'),
+      el('div', { class: 'row' },
+        el('button', { onclick: action(async () => { await rpc('set_face_ok', { p_ok: true }); user.face_ok = true; box.close(); done(true); }) }, 'Yes, match my face'),
+        el('button', { class: 'plain', onclick: () => { box.close(); done(false); } }, 'No')));
+    box.addEventListener('close', () => done(false));
+  });
+}
+
 function loadSceneModel() {
   sceneModel = sceneModel || (async () => {
     try { for (const f of SCENE_FILES) if (!window.cocoSsd) await addScript(f); return await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
@@ -681,15 +754,17 @@ async function selfieView(alive, t) {
     if (!s) { say('Time ran out. Scan the code again.', true); go(studentView); }
   };
   tick(); every(500, tick);
-  loadSceneModel();
+  loadSceneModel(); loadMatchModel().catch(() => {});
   await camera(alive, area, async blob => {
     const scene = await classroomInPhoto(blob); // true, false, or null when the check could not run
-    const { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' });
-    if (error && !/exist|duplicate/i.test(error.message)) throw new Error('Photo upload failed: ' + error.message);
-    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), p_scene: scene });
+    const same = await faceMatches(blob); // throws when no face is found or the model cannot load
+    if (!same) throw new Error('Face does not match. Take another picture.');
+    const { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg', upsert: true });
+    if (error) throw new Error('Photo upload failed: ' + error.message);
+    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), p_scene: scene, p_match: true });
     if (!alive()) return;
-    if (status === 'pending') finished('Sign-in sent', status, 'Your attendance counts after your lecturer approves it.');
-    else finished('You are signed in', status, 'Your lecturer can still check your photo.');
+    if (status === 'pending') finished('Sign-in sent', status, 'Your face matched. Your lecturer must still approve this one.');
+    else finished('You are signed in', status, 'Your face matched your profile photo.');
   });
 }
 
@@ -706,6 +781,7 @@ async function profileCameraView(alive) {
     const { error } = await db.storage.from('profile-photos').upload(name, blob, { contentType: 'image/jpeg' });
     if (error) throw new Error('Photo upload failed: ' + error.message);
     const status = await rpc('set_profile_photo', { p_name: name, p_face: faceFound });
+    user = await rpc('me'); await buildHeader();
     if (!alive()) return;
     if (status === 'checked') finished('Photo accepted', status, 'The site found your face. A lecturer may look at it later.');
     else finished('Profile photo sent', status, 'A lecturer will check it.');
@@ -728,6 +804,7 @@ async function profileCameraView(alive) {
 
 // ---------- lecturer ----------
 async function lecturerView(alive) {
+  rpc('purge_old_classes').catch(() => {});
   const [d, waiting] = await Promise.all([rpc('lecturer_home'), rpc('pending_profiles')]);
   if (!alive()) return;
   const course = el('select', { required: true }, d.courses.map(c => el('option', { value: c.id }, c.code + ' ' + c.name)));
@@ -738,7 +815,7 @@ async function lecturerView(alive) {
   const close = el('input', { type: 'number', min: 30, max: 480, value: 30, required: true });
   const mode = el('select', null, el('option', { value: 'auto' }, 'Automatically, with random checks (saves time)'),
     el('option', { value: 'all' }, 'I approve every sign-in'));
-  const addLec = el('select', null, el('option', { value: '' }, 'Nobody'), (d.lecturers || []).map(l => el('option', { value: l.email }, l.name + ' (' + l.email + ')')));
+  const lecPicker = lecturerPicker(d.lecturers || [], 'Nobody'), addLec = lecPicker.select;
   const meters = el('input', { type: 'number', min: 20, max: 5000, value: 100, required: true });
   const inviteBox = el('div');
   const joinSearch = el('input', { type: 'search', autocomplete: 'off', placeholder: 'Course, class code or room' }), joinResults = el('div');
@@ -804,17 +881,19 @@ async function lecturerView(alive) {
         el('div', { class: 'row' }, field('Course', course), field('Room', room), field('Class starts', starts)),
         el('p', null, ''),
         field('How sign-ins count', mode),
-        user.role === 'admin' ? field('Add a lecturer to this class (optional)', addLec) : null,
+        user.role === 'admin' ? [field('Search for a lecturer (optional)', lecPicker.search), field('Add a lecturer to this class (optional)', addLec)] : null,
         field('Students may be this far from you (metres). Others wait for approval.', meters),
         el('div', { class: 'row' }, field('Class length (minutes)', length), field('Sign-in closes after (minutes)', close), el('button', null, 'Start class')))
       : el('p', { class: 'muted' }, user.role === 'admin' ? 'You have no courses yet. Add one under Admin.' : 'You have no courses yet. Ask the admin to add you to one.')),
     el('section', null, el('h2', null, 'Find a class'),
       d.sessions.length ? [field('Search by room code, course or name', findClass), recent] : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
     d.courses.length ? el('section', null, el('h2', null, 'Course reports'),
+      el('p', { class: 'muted' }, 'You see only classes you took part in. Classes are deleted 30 days after they end, so download the spreadsheet before then.'),
       d.courses.map(c => el('div', { class: 'item' }, el('strong', null, c.code + ' ' + c.name),
         el('button', { class: 'plain', onclick: action(async () => {
           const rows = await rpc('course_report', { p_course: c.id });
-          downloadCsv(c.code + '-attendance.csv', rows.map(r => ({ ...r, starts_at: when(r.starts_at) })));
+          const today = new Date().toISOString().slice(0, 10);
+          downloadCsv(c.code + '-attendance-' + today + '.csv', rows.map(r => ({ class_date: new Date(r.starts_at).toISOString().slice(0, 10), ...r, starts_at: when(r.starts_at), downloaded_on: today })));
         }) }, 'Download spreadsheet')))) : null,
     d.courses.length ? el('section', null, el('h2', null, 'Photo privacy'),
       el('p', null, 'Only the lecturers of a course can view its sign-in photos. Delete old sign-in photos every week. Photos still waiting for approval and profile photos are kept.'),
@@ -897,6 +976,23 @@ async function sessionView(alive, id) {
   const bulk = el('p'), counts = el('div', { class: 'counts' }), list = el('div', { class: 'people' }), check = el('p'), picks = el('p');
   const minutes = el('input', { type: 'number', min: 30, max: d.length_minutes, value: d.close_minutes });
   const head = el('input', { type: 'number', min: 0, value: d.headcount ?? '' });
+  const lecBox = el('div');
+  let lecKey = '';
+  function drawLecturers() {
+    const key = JSON.stringify([d.is_admin, d.course_lecturers, d.lecturer_pick]);
+    if (key === lecKey) return;
+    lecKey = key;
+    if (!d.is_admin) return lecBox.replaceChildren();
+    const picker = lecturerPicker(d.lecturer_pick, 'Choose a lecturer'), pick = picker.select;
+    lecBox.replaceChildren(el('section', null, el('h2', null, 'Lecturers of this class'),
+      d.course_lecturers.length ? d.course_lecturers.map(l => el('div', { class: 'item' }, el('strong', null, l.name), tag(l.state))) : el('p', { class: 'muted' }, 'No lecturer is on this class yet.'),
+      d.lecturer_pick.length ? el('form', { class: 'row', onsubmit: action(async () => {
+        if (!pick.value) throw new Error('Choose a lecturer first.');
+        await rpc('admin_add_lecturer', { p_course: d.course_id, p_email: pick.value });
+        say('Invitation sent. The lecturer sees it in the site and accepts.'); await refresh();
+      }) }, field('Search for a lecturer', picker.search), field('Add a lecturer', pick), el('button', null, 'Add lecturer'))
+        : el('p', { class: 'muted' }, 'Every lecturer account is already on this class.')));
+  }
   const addFind = el('input', { type: 'search', autocomplete: 'off', placeholder: 'At least 3 letters or numbers' }), addResults = el('div');
   const addStatus = el('select', null, el('option', { value: 'present' }, 'Present'), el('option', { value: 'late' }, 'Late'));
   const addReason = el('select', null, ['Out of range', 'Dead or missing phone', 'No internet', 'Camera problem', 'Other problem'].map(x => el('option', null, x)));
@@ -939,6 +1035,7 @@ async function sessionView(alive, id) {
         for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
         picks.textContent = pool.length ? 'Call these names: ' + pool.slice(0, 3).map(r => r.name).join(', ') : 'Nobody has signed in yet.';
       } }, 'Pick 3 random names'), picks),
+    lecBox,
     d.can_review ? el('section', null, el('h2', null, 'Add a student by hand'),
       el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
       field('Search by name or student ID', addFind),
@@ -973,16 +1070,18 @@ async function sessionView(alive, id) {
     d = await rpc('session_detail', { p_session: id });
     skew = new Date(d.now) - Date.now();
     if (!alive()) return;
+    drawLecturers();
     const wanted = showPhotos ? d.roster.flatMap(r => [['selfies', r.photo_path], ['profile-photos', r.profile_path]])
       .filter(([, p]) => p && !photos.has(p)) : [];
     await Promise.all(wanted.map(([bucket, p]) => loadPhoto(bucket, p, photos, alive)));
     if (!alive()) return;
-    const status = r => r.status || (isOpen() ? '' : 'absent');
+    const status = r => r.status || '';
     const n = k => d.roster.filter(r => status(r) === k).length;
     const signed = n('present') + n('late') + n('pending');
-    counts.replaceChildren(...[['pending', 'waiting for approval'], ['present', 'present'], ['late', 'late'],
-      [isOpen() ? '' : 'absent', isOpen() ? 'not signed in' : 'absent']]
-      .map(([k, text]) => el('span', { class: 'tag ' + k }, n(k) + ' ' + text)));
+    const missing = d.roster.filter(r => !r.status);
+    counts.replaceChildren(...[['pending', 'waiting for approval', n('pending')], ['present', 'present', n('present')], ['late', 'late', n('late')],
+      ['', 'not signed in', missing.length]]
+      .map(([k, text, c]) => el('span', { class: 'tag ' + k }, c + ' ' + text)));
     check.textContent = d.headcount === null ? signed + ' students have signed in, including those waiting for approval.'
       : signed > d.headcount ? (signed - d.headcount) + ' more sign-ins than people counted. Check the photos and call some names.'
       : signed < d.headcount ? (d.headcount - signed) + ' more people in the room than sign-ins.'
@@ -999,8 +1098,8 @@ async function sessionView(alive, id) {
       await refresh(); say(ready.length + ' approved.');
     }) }, 'Approve all with accepted profiles (' + ready.length + ')')] : []));
     // Waiting students come first
-    const ordered = [...d.roster].sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
-    list.replaceChildren(...(ordered.length ? ordered.map(r => el('div', { class: 'person' },
+    const ordered = d.roster.filter(r => r.status).sort((a, b) => (b.status === 'pending') - (a.status === 'pending'));
+    list.replaceChildren(...(ordered.length || missing.length ? [...ordered.map(r => el('div', { class: 'person' },
       showPhotos && pair(r),
       el('strong', null, r.name), el('br'), el('span', { class: 'muted' }, r.student_no || ''), el('br'), tag(status(r)),
       r.marked_at && el('div', { class: 'muted' }, clock(r.marked_at) + (r.status === 'pending' ? ', arrived ' + (r.arrived_as === 'late' ? 'late' : 'on time') : '')),
@@ -1015,7 +1114,11 @@ async function sessionView(alive, id) {
         showPhotos && ['waiting', 'checked'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'plain', onclick: action(async () => {
           if (await reviewProfile(r, true)) await refresh(); }) }, 'Approve profile photo'),
         showPhotos && ['waiting', 'checked', 'approved'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'danger', onclick: action(async () => {
-          if (await reviewProfile(r, false)) await refresh(); }) }, 'Reject profile photo'))))
+          if (await reviewProfile(r, false)) await refresh(); }) }, 'Reject profile photo')))),
+      ...(missing.length ? [el('div', { style: 'grid-column:1/-1' }, el('h3', null, 'Not signed in yet'),
+        el('p', { class: 'muted' }, 'The site never marks anyone absent. Add a student by hand if they were in class.'),
+        ...missing.map(r => el('div', { class: 'item' }, el('span', null, el('strong', null, r.name), ' ', el('span', { class: 'muted' }, r.student_no || '')),
+          d.can_review ? el('button', { class: 'plain', onclick: () => review(r) }, 'Add by hand') : null)))] : [])]
       : [el('p', { class: 'muted' }, 'No students are registered for this course yet.')]));
   }
   function pair(r) {
@@ -1063,6 +1166,7 @@ async function sessionView(alive, id) {
 
 // ---------- admin ----------
 async function adminView(alive) {
+  rpc('purge_old_classes').catch(() => {});
   const d = await rpc('admin_data');
   if (!alive()) return;
   const reload = async text => { say(text); await go(adminView); };
@@ -1145,22 +1249,72 @@ async function adminView(alive) {
     el('section', null, el('h2', null, 'People'), field('Search by name, email or student ID', search), results));
 }
 
+// A lecturer list the admin can search by name or email
+function lecturerPicker(list, first) {
+  const select = el('select'), search = el('input', { type: 'search', autocomplete: 'off', placeholder: 'Search by name or email' });
+  function fill() {
+    const q = search.value.trim().toLowerCase();
+    const shown = list.filter(l => !q || (l.name || '').toLowerCase().includes(q) || (l.email || '').toLowerCase().includes(q));
+    select.replaceChildren(el('option', { value: '' }, shown.length ? first : 'No lecturer matches'), ...shown.map(l => el('option', { value: l.email }, l.name + ' (' + l.email + ')')));
+    if (q && shown.length === 1) select.value = shown[0].email;
+  }
+  search.addEventListener('input', fill); fill();
+  return { select, search };
+}
+
+// ---------- header: photo, theme, log out ----------
+let avatarCache;
+async function buildHeader() {
+  const link = (text, view) => el('button', { class: 'plain', onclick: () => go(view) }, text);
+  let src = null;
+  if (user.role === 'student' && user.photo_path) {
+    if (!avatarCache || avatarCache.path !== user.photo_path) {
+      const { data } = await db.storage.from('profile-photos').download(user.photo_path);
+      avatarCache = data ? { path: user.photo_path, url: URL.createObjectURL(data) } : null;
+    }
+    src = avatarCache && avatarCache.url;
+  }
+  const initials = (user.name || '?').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  const menu = el('div', { class: 'menu', hidden: true });
+  const setNow = t => { if (document.documentElement.dataset.theme !== t) $theme.click(); drawMenu(); };
+  async function signOut() { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); }
+  function drawMenu() {
+    const dark = document.documentElement.dataset.theme === 'night';
+    menu.replaceChildren(
+      el('strong', null, user.name), el('br'), el('span', { class: 'muted' }, user.student_no || ''),
+      el('p', { class: 'muted', style: 'margin:10px 0 0' }, 'Theme'),
+      el('div', { class: 'seg' }, el('button', { class: dark ? 'plain' : '', onclick: () => setNow('day') }, 'Day'), el('button', { class: dark ? '' : 'plain', onclick: () => setNow('night') }, 'Night')),
+      user.role === 'student' && el('button', { class: 'plain', onclick: action(async () => {
+        menu.hidden = true;
+        if (user.photo_path) { const old = await rpc('remove_profile_photo'); await db.storage.from('profile-photos').remove([old]); user = await rpc('me'); await buildHeader(); }
+        await go(profileCameraView);
+      }) }, 'Change my photo'),
+      user.role === 'student' && el('button', { class: 'plain', onclick: action(async () => {
+        await rpc('set_face_ok', { p_ok: !user.face_ok }); user.face_ok = !user.face_ok; drawMenu();
+        say(user.face_ok ? 'Face matching is on.' : 'Face matching is off. You must pick Yes again to sign in.');
+      }) }, user.face_ok ? 'Turn face matching off' : 'Face matching is off'),
+      el('button', { class: 'danger', onclick: action(signOut) }, 'Log out'));
+  }
+  drawMenu();
+  const btn = el('button', { class: 'avatarbtn', 'aria-label': 'Account menu', onclick: e => { e.stopPropagation(); drawMenu(); menu.hidden = !menu.hidden; } },
+    src ? el('img', { class: 'avatar', src, alt: '' }) : el('span', { class: 'avatar ini' }, initials));
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.hidden = true; });
+  $nav.replaceChildren(...[user.role !== 'student' && link('Classes', lecturerView), user.role === 'admin' && link('Admin', adminView), btn, menu].filter(Boolean));
+}
+
 // ---------- start ----------
 async function start() {
   const { data: { session } } = await db.auth.getSession();
   $nav.replaceChildren();
+  $theme.hidden = !!session;
   if (!session) return go(authView);
   user = await rpc('me');
   if (!user) throw new Error('Your account profile is missing. Ask the admin for help.');
-  const link = (text, view) => el('button', { class: 'plain', onclick: () => go(view) }, text);
-  $nav.append(...[
-    user.role !== 'student' && link('Classes', lecturerView),
-    user.role === 'admin' && link('Admin', adminView),
-    el('button', { class: 'plain', onclick: async () => { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); } }, 'Sign out')
-  ].filter(Boolean));
+  await buildHeader();
   const home = user.role === 'admin' ? adminView : user.role === 'lecturer' ? lecturerView : studentView;
   if (!user.name_confirmed) return go(nameView);
   if (user.role === 'student' && !user.student_no) return go(studentIdView, session.user.email);
+  if (user.role === 'student' && (!user.photo_path || user.photo_status === 'rejected')) return go(profileCameraView);
   const scan = pendingScan; pendingScan = null;
   try { sessionStorage.removeItem('scan'); } catch {}
   if (scan && user.role === 'student') {
