@@ -814,7 +814,9 @@ async function lecturerView(alive) {
   rpc('purge_old_classes').catch(() => {});
   const [d, waiting] = await Promise.all([rpc('lecturer_home'), rpc('pending_profiles')]);
   if (!alive()) return;
-  const course = el('select', { required: true }, d.courses.map(c => el('option', { value: c.id }, c.code + ' ' + c.name)));
+  const courseList = el('div', { class: 'courselist' }, d.courses.map((c, i) => el('label', { class: 'item' },
+    el('input', { type: 'radio', name: 'course', value: c.id, checked: i === 0 }), el('span', null, ' ' + c.code + ' ' + c.name))));
+  const course = { get value() { const r = courseList.querySelector('input:checked'); return r ? r.value : ''; } };
   const room = el('select', { required: true }, el('option', { value: '' }, 'Choose a room'), d.rooms.map(r => el('option', { value: r }, r)));
   const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
   const starts = el('input', { type: 'datetime-local', value: now.toISOString().slice(0, 16), required: true });
@@ -876,6 +878,7 @@ async function lecturerView(alive) {
         say('Checking where you are...');
         const w = await whereAmI();
         if (w.p_lat === undefined) throw new Error('Allow location access in your browser. The site needs your spot to know who is in the class.');
+        if (w.p_acc > 50) throw new Error('This device only knows its location to about ' + Math.round(w.p_acc) + ' metres. Laptops guess from Wi-Fi, so students would be marked out of range. Start the class from your phone with GPS on.');
         $msg.hidden = true;
         const id = await rpc('start_session', { p_course: Number(course.value), p_room: room.value,
           p_starts: new Date(starts.value).toISOString(), p_length: Number(length.value), p_close: Number(close.value), p_review: mode.value,
@@ -885,7 +888,7 @@ async function lecturerView(alive) {
         }
         await go(sessionView, id);
       }) },
-        el('div', { class: 'row' }, field('Course', course), field('Room', room), field('Class starts', starts)),
+        el('div', { class: 'row' }, field('Course', courseList), field('Room', room), field('Class starts', starts)),
         el('p', null, ''),
         field('How sign-ins count', mode),
         user.role === 'admin' ? [field('Search for a lecturer (optional)', lecPicker.search), field('Add a lecturer to this class (optional)', addLec)] : null,
@@ -1038,7 +1041,7 @@ async function sessionView(alive, id) {
         picks.textContent = pool.length ? 'Call these names: ' + pool.slice(0, 3).map(r => r.name).join(', ') : 'Nobody has signed in yet.';
       } }, 'Pick 3 random names'), picks),
     lecBox,
-    d.can_review ? el('section', null, el('h2', null, 'Add a student by hand'),
+    d.can_review && user.role === 'lecturer' ? el('section', null, el('h2', null, 'Add a student by hand'),
       el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
       field('Search by name or student ID', addFind),
       el('div', { class: 'row' }, field('Add as', addStatus), field('Why they could not sign in', addReason)), addResults) : null,
@@ -1123,7 +1126,7 @@ async function sessionView(alive, id) {
       ...(missing.length ? [el('div', { style: 'grid-column:1/-1' }, el('h3', null, 'Not signed in yet'),
         el('p', { class: 'muted' }, 'The site never marks anyone absent. Add a student by hand if they were in class.'),
         ...missing.map(r => el('div', { class: 'item' }, el('span', null, el('strong', null, r.name), ' ', el('span', { class: 'muted' }, r.student_no || '')),
-          d.can_review ? el('button', { class: 'plain', onclick: () => review(r) }, 'Add by hand') : null)))] : [])]
+          d.can_review && user.role === 'lecturer' ? el('button', { class: 'plain', onclick: () => review(r) }, 'Add by hand') : null)))] : [])]
       : [el('p', { class: 'muted' }, 'No students are registered for this course yet.')]));
   }
   function pair(r) {
