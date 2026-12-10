@@ -598,6 +598,7 @@ async function studentView(alive) {
       : el('p', { class: 'muted' }, 'Your past classes will appear here.')));
 }
 
+function homeView() { return user.role === 'admin' ? adminView : user.role === 'lecturer' ? lecturerView : studentView; }
 // Asks the phone where it is. Returns {} if the person says no.
 function whereAmI() {
   return new Promise(done => {
@@ -654,7 +655,7 @@ async function camera(alive, area, send) {
 function finished(title, label, text) {
   cleanups.forEach(f => f()); cleanups = [];
   show(el('section', { class: 'narrow center' }, el('h1', null, title), el('p', null, tag(label)), el('p', null, text),
-    el('button', { class: 'wide', onclick: () => go(studentView) }, 'Done')));
+    el('button', { class: 'wide', onclick: () => go(homeView()) }, 'Done')));
 }
 
 // Classroom check: the photo should show furniture (chairs, tables, benches) as well as a person.
@@ -748,7 +749,7 @@ async function selfieView(alive, t) {
     el('p', { class: 'tip' }, t.instruction),
     el('p', null, 'Show your face with the classroom behind you, with tables and chairs in view.'),
     el('p', null, 'Time left: ', left), area,
-    el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
+    el('button', { class: 'plain wide', onclick: () => go(homeView()) }, 'Cancel')));
   const tick = () => {
     const s = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     left.textContent = s + ' seconds';
@@ -775,7 +776,7 @@ async function profileCameraView(alive) {
   show(el('section', { class: 'narrow center' }, el('h2', null, 'Your profile photo'),
     el('p', null, 'Face the camera in good light, with nobody else in the photo. Take off sunglasses or anything covering your face, if you can.'),
     el('p', null, 'Only lecturers of your courses can view it.'), area,
-    el('button', { class: 'plain wide', onclick: () => go(studentView) }, 'Cancel')));
+    el('button', { class: 'plain wide', onclick: () => go(homeView()) }, 'Cancel')));
   async function upload(blob, faceFound, print) {
     const { data: { session } } = await db.auth.getSession();
     const name = session.user.id + '/' + crypto.randomUUID() + '.jpg';
@@ -866,8 +867,8 @@ async function lecturerView(alive) {
   show(
     el('h1', null, 'My classes'),
     d.invites.length ? el('section', null, el('h2', null, 'Invitations'), inviteBox) : inviteBox,
-    user.role === 'admin' ? el('section', null, el('h2', null, 'Sign in to a class yourself'),
-      el('p', null, 'Scan the QR code, or type the 4 numbers next to it. You show on the lecturer\'s list as "' + user.name + ' (admin)".'),
+    user.role !== 'student' ? el('section', null, el('h2', null, 'Sign in to a class yourself'),
+      el('p', null, 'Scan the QR code, or type the 4 numbers next to it. You show on the lecturer\'s list as "' + user.name + (user.role === 'admin' ? ' (admin)' : ' (lecturer)') + '". You need a profile photo first: tap your picture at the top.'),
       el('form', { class: 'row', onsubmit: action(() => joinWithCode(adminCode.value)) }, field('Class code', adminCode), el('button', null, 'Join class'))) : null,
     el('section', null, el('h2', null, 'Join a class'),
       el('p', null, 'Search by course code, course name, room, or the class code next to the QR code. The admin of that course gets your request and decides.'),
@@ -896,14 +897,20 @@ async function lecturerView(alive) {
     el('section', null, el('h2', null, 'Find a class'),
       d.sessions.length ? [field('Search by room code, course or name', findClass), recent] : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
     d.courses.length ? el('section', null, el('h2', null, 'Course reports'),
-      el('p', { class: 'muted' }, 'You see only classes you took part in. Classes are deleted 7 days after they end, so download the spreadsheet before then.'),
-      d.courses.map(c => el('div', { class: 'item' }, el('strong', null, c.code + ' ' + c.name),
-        el('button', { class: 'plain', onclick: action(async () => {
-          const rows = await rpc('course_report', { p_course: c.id });
-          const today = new Date().toISOString().slice(0, 10);
-          downloadCsv(c.code + '-attendance-' + today + '.csv', rows.map(r => ({ class_date: new Date(r.starts_at).toISOString().slice(0, 10), ...r, starts_at: when(r.starts_at), downloaded_on: today })),
-            [c.code + ' ' + c.name + ' attendance', 'Downloaded on ' + today]);
-        }) }, 'Download spreadsheet')))) : null);
+      el('p', { class: 'muted' }, 'You see only classes you took part in. Spreadsheets are kept 30 days after the class. Class pages and photos are deleted after 7 days.'),
+      d.courses.map(c => {
+        const list = (d.report_classes || []).filter(x => x.course_id === c.id);
+        const today = new Date().toISOString().slice(0, 10);
+        return el('div', { class: 'item', style: 'display:block' }, el('strong', null, c.code + ' ' + c.name),
+          list.length ? list.map(x => el('div', { class: 'item' },
+            el('span', null, c.code + ' ' + c.name + ', ' + when(x.starts_at) + ', ' + x.room),
+            el('button', { class: 'plain', onclick: action(async () => {
+              const rows = await rpc('class_report', { p_session: x.id });
+              const day = new Date(x.starts_at).toISOString().slice(0, 10);
+              downloadCsv(c.code + '-' + day + '-attendance.csv', rows.map(r => ({ class_date: day, ...r, starts_at: when(r.starts_at), downloaded_on: today })),
+                [c.code + ' ' + c.name + ' attendance, ' + when(x.starts_at), 'Downloaded on ' + today]);
+            }) }, 'Download spreadsheet'))) : el('p', { class: 'muted' }, 'No classes yet.'));
+      })) : null);
 }
 
 // Old sign-in photos are deleted quietly after 7 days. Nothing to press.
@@ -1283,7 +1290,7 @@ let avatarCache;
 async function buildHeader() {
   const link = (text, view) => el('button', { class: 'plain', onclick: () => go(view) }, text);
   let src = null;
-  if (user.role !== 'lecturer' && user.photo_path) {
+  if (user.photo_path) {
     if (!avatarCache || avatarCache.path !== user.photo_path) {
       const { data } = await db.storage.from('profile-photos').download(user.photo_path);
       avatarCache = data ? { path: user.photo_path, url: URL.createObjectURL(data) } : null;
@@ -1300,12 +1307,12 @@ async function buildHeader() {
       el('strong', null, user.name), el('br'), el('span', { class: 'muted' }, user.student_no || ''),
       el('p', { class: 'muted', style: 'margin:10px 0 0' }, 'Theme'),
       el('div', { class: 'seg' }, el('button', { class: dark ? 'plain' : '', onclick: () => setNow('day') }, 'Day'), el('button', { class: dark ? '' : 'plain', onclick: () => setNow('night') }, 'Night')),
-      user.role !== 'lecturer' ? el('button', { class: 'plain', onclick: action(async () => {
+      true ? el('button', { class: 'plain', onclick: action(async () => {
         menu.hidden = true;
         if (user.photo_path) { const old = await rpc('remove_profile_photo'); await db.storage.from('profile-photos').remove([old]); user = await rpc('me'); await buildHeader(); }
         await go(profileCameraView);
       }) }, 'Change my photo') : null,
-      user.role !== 'lecturer' ? el('button', { class: 'plain', onclick: action(async () => {
+      true ? el('button', { class: 'plain', onclick: action(async () => {
         await rpc('set_face_ok', { p_ok: !user.face_ok }); user.face_ok = !user.face_ok; drawMenu();
         say(user.face_ok ? 'Face matching is on.' : 'Face matching is off. You must pick Yes again to sign in.');
       }) }, user.face_ok ? 'Turn face matching off' : 'Face matching is off') : null,
@@ -1333,7 +1340,7 @@ async function start() {
   if (user.role === 'student' && (!user.photo_path || user.photo_status === 'rejected')) return go(profileCameraView);
   const scan = pendingScan; pendingScan = null;
   try { sessionStorage.removeItem('scan'); } catch {}
-  if (scan && user.role === 'student') {
+  if (scan) {
     try { await joinWithCode(scan.code, scan.session); return; }
     catch (e) { await go(home); say(e.message, true); return; }
   }
