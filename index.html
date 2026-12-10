@@ -1247,11 +1247,7 @@ async function adminView(alive) {
           const value = prompt('Full name for ' + u.email, u.name === 'No name yet' ? '' : u.name);
           if (value === null) return;
           await rpc('admin_set_name', { p_user: u.id, p_name: value }); await reload('Name saved.');
-        }) }, 'Change name'),
-        el('button', { class: 'plain', disabled: !u.has_phone, onclick: action(async () => {
-          if (!confirm('Reset the linked phone for ' + u.name + '?')) return;
-          await rpc('admin_reset_phone', { p_user: u.id }); await reload('Phone reset. The next sign-in links the new phone.');
-        }) }, u.has_phone ? 'Reset phone' : 'No phone linked'));
+        }) }, 'Change name'));
     }), found.length > 30 ? el('p', { class: 'muted' }, 'Search to find more people.') : '');
   };
   search.addEventListener('input', drawUsers); drawUsers();
