@@ -549,6 +549,7 @@ async function studentView(alive) {
   // Check for the lecturer's answer while the page is open, without clearing the code box
   every(15000, async () => {
     const home = await rpc('student_home');
+    if (alive() && (home.cancelled || []).length > (data.cancelled || []).length) { await go(studentView); say('A class was cancelled.'); return; }
     if (alive() && home.notices.length > data.notices.length) { await go(studentView); say('Your lecturer added you to a class.'); return; }
     const latest = await rpc('me');
     if (!alive() || (latest.photo_status === user.photo_status && latest.photo_seen === user.photo_seen)) return;
@@ -584,6 +585,9 @@ async function studentView(alive) {
   show(
     el('h1', null, 'Hello, ' + user.name),
     photoBox,
+    (data.cancelled || []).map(n => el('section', null, el('h2', null, 'Class cancelled'),
+      el('p', null, n.course + (n.room ? ' in ' + n.room : '') + ' on ' + when(n.starts_at) + ' has been cancelled.'),
+      el('button', { onclick: action(async () => { await rpc('cancel_notice_seen', { p_id: n.id }); await go(studentView); }) }, 'OK, got it'))),
     data.notices.map(n => el('section', null, el('h2', null, 'Added by your lecturer'),
       el('p', null, 'You have been added manually to ' + n.course + ' as ' + n.status + '.'),
       el('button', { onclick: action(async () => { await rpc('attendance_notice_seen', { p_session: n.session }); await go(studentView); }) }, 'OK, got it'))),
@@ -1047,9 +1051,6 @@ async function sessionView(alive, id) {
         qr),
       controls),
     el('section', null, el('h2', null, 'Check the room'),
-      el('form', { class: 'row', onsubmit: action(async () => {
-        await rpc('set_headcount', { p_session: id, p_count: head.value === '' ? null : Number(head.value) }); await refresh();
-      }) }, field('People you counted in the room', head), el('button', { class: 'plain' }, 'Save headcount')),
       check,
       el('button', { class: 'plain', onclick: () => {
         const pool = d.roster.filter(r => ['pending', 'present', 'late'].includes(r.status));
@@ -1061,6 +1062,17 @@ async function sessionView(alive, id) {
       el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
       field('Search by name or student ID', addFind),
       el('button', { type: 'button', class: 'plain', onclick: action(async () => { addFind.value = ''; addFind.dispatchEvent(new Event('showall')); }) }, 'Show students of this course'),
+      el('div', { class: 'row' },
+        el('button', { type: 'button', onclick: action(async () => {
+          if (!confirm('Add every student of this course who has a profile photo and is not recorded yet, as ' + addStatus.value + '?')) return;
+          const r = await rpc('add_all_students', { p_session: id, p_status: addStatus.value });
+          await refresh(); say(r.added + ' students added.' + (r.no_photo ? ' ' + r.no_photo + ' skipped because they have no profile photo.' : ''));
+        }) }, 'Add all students'),
+        el('button', { type: 'button', class: 'danger', onclick: action(async () => {
+          if (!confirm('Remove every student from this class? All sign-ins and marks of this class will be cleared.')) return;
+          const n = await rpc('remove_all_students', { p_session: id });
+          await refresh(); say(n + ' students removed from this class.');
+        }) }, 'Remove all students')),
       el('div', { class: 'row' }, field('Add as', addStatus), field('Why they could not sign in', addReason)), addResults) : null,
     el('section', null, el('h2', null, 'Students'), counts,
       el('p', null, d.review_mode === 'all' ? 'Each sign-in counts only after you approve it.'
@@ -1104,10 +1116,7 @@ async function sessionView(alive, id) {
     counts.replaceChildren(...[['pending', 'waiting for approval', n('pending')], ['present', 'present', n('present')], ['late', 'late', n('late')],
       ['', 'not signed in', missing.length]]
       .map(([k, text, c]) => el('span', { class: 'tag ' + k }, c + ' ' + text)));
-    check.textContent = d.headcount === null ? signed + ' students have signed in, including those waiting for approval.'
-      : signed > d.headcount ? (signed - d.headcount) + ' more sign-ins than people counted. Check the photos and call some names.'
-      : signed < d.headcount ? (d.headcount - signed) + ' more people in the room than sign-ins.'
-      : 'The headcount matches the sign-ins.';
+    check.textContent = signed + ' students have signed in, including those waiting for approval.';
     // Redraw only when something changed, so the page does not jump
     const key = JSON.stringify([d.roster, isOpen(), photos.size, showPhotos]);
     if (key === lastList) return;
@@ -1232,7 +1241,8 @@ async function adminView(alive) {
         catch (e) { role.value = u.role; say(e.message, true); }
       } }, ['student', 'lecturer', 'admin'].map(r => el('option', { value: r }, r)));
       role.value = u.role; role.style.width = 'auto';
-      return el('div', { class: 'item' }, el('div', null, el('strong', null, u.name), el('br'), u.email + (u.student_no ? ', ' + u.student_no : '')), role,
+      const roleBox = role;
+      return el('div', { class: 'item' }, el('div', null, el('strong', null, u.name), el('br'), u.email + (u.student_no ? ', ' + u.student_no : '')), roleBox,
         el('button', { class: 'plain', onclick: action(async () => {
           const value = prompt('Full name for ' + u.email, u.name === 'No name yet' ? '' : u.name);
           if (value === null) return;
