@@ -561,13 +561,13 @@ async function studentView(alive) {
     photoBox.replaceChildren(...[
       el('h2', null, isNew ? 'Notice: profile photo ' + photo : 'My profile photo'),
       el('p', null, photo ? tag(photo) : null, ' ',
-        photo === 'approved' ? 'Your lecturer has approved your photo.'
+        photo === 'approved' ? 'Your photo is accepted.'
         : photo === 'checked' ? 'The site found your face, so your photo is accepted. A lecturer may look at it later.'
         : photo === 'waiting' ? 'A lecturer needs to check this photo. You can remove it and take a new one.'
         : photo === 'rejected' ? 'Your photo was not accepted. Take a new one.'
         : 'Add a photo so your lecturer can recognise you.'),
       (!photo || photo === 'rejected') && el('button', { onclick: () => go(profileCameraView) }, 'Take profile photo'), ' ',
-      photo && photo !== 'approved' && el('button', { class: 'danger', onclick: action(removePhoto) }, 'Remove photo'), ' ',
+      photo && el('button', { class: 'danger', onclick: action(removePhoto) }, 'Remove photo'), ' ',
       isNew && el('button', { class: 'plain', onclick: action(async () => {
         await rpc('notice_seen'); user.photo_seen = true; drawPhotoBox();
       }) }, 'OK, got it')].filter(Boolean));
@@ -786,8 +786,7 @@ async function profileCameraView(alive) {
     catch (e) { await db.storage.from('profile-photos').remove([name]); throw e; }
     user = await rpc('me'); await buildHeader();
     if (!alive()) return;
-    if (status === 'checked') finished('Photo accepted', status, 'The site found your face.');
-    else finished('Profile photo sent', status, 'A lecturer will check it.');
+    finished('Photo accepted', status, 'The site found your face.');
   }
   await camera(alive, area, async blob => {
     say('Checking your photo...');
@@ -897,7 +896,7 @@ async function lecturerView(alive) {
     el('section', null, el('h2', null, 'Find a class'),
       d.sessions.length ? [field('Search by room code, course or name', findClass), recent] : el('p', { class: 'muted' }, 'Classes you start will appear here.')),
     d.courses.length ? el('section', null, el('h2', null, 'Course reports'),
-      el('p', { class: 'muted' }, 'You see only classes you took part in. Classes are deleted 30 days after they end, so download the spreadsheet before then.'),
+      el('p', { class: 'muted' }, 'You see only classes you took part in. Classes are deleted 7 days after they end, so download the spreadsheet before then.'),
       d.courses.map(c => el('div', { class: 'item' }, el('strong', null, c.code + ' ' + c.name),
         el('button', { class: 'plain', onclick: action(async () => {
           const rows = await rpc('course_report', { p_course: c.id });
@@ -907,7 +906,7 @@ async function lecturerView(alive) {
         }) }, 'Download spreadsheet')))) : null);
 }
 
-// Old sign-in photos are deleted quietly after 30 days. Nothing to press.
+// Old sign-in photos are deleted quietly after 7 days. Nothing to press.
 async function deleteOldPhotos() {
   try {
     for (let i = 0; i < 5; i++) {
@@ -1131,9 +1130,7 @@ async function sessionView(alive, id) {
           await rpc('mark_attendance', { p_session: id, p_student: r.student_id, p_status: 'present', p_reason: 'Accepted after review' }); await refresh(); }) }, 'Mark present'),
         r.status !== 'absent' && el('button', { class: 'danger', onclick: action(async () => {
           if (!confirm('Reject the sign-in of ' + r.name + '?')) return;
-          await rpc('mark_attendance', { p_session: id, p_student: r.student_id, p_status: 'absent', p_reason: 'Sign-in photo rejected' }); await refresh(); say('Rejected.'); }) }, 'Reject sign-in photo'),
-        showPhotos && ['waiting', 'checked', 'approved'].includes(r.photo_status) && photos.has(r.profile_path) && el('button', { class: 'danger', onclick: action(async () => {
-          if (await reviewProfile(r, false)) await refresh(); }) }, 'Reject profile photo')))),
+          await rpc('mark_attendance', { p_session: id, p_student: r.student_id, p_status: 'absent', p_reason: 'Sign-in photo rejected' }); await refresh(); say('Rejected.'); }) }, 'Reject sign-in photo')))),
       ...(missing.length ? [el('div', { style: 'grid-column:1/-1' }, el('h3', null, 'Not signed in yet'),
         el('p', { class: 'muted' }, 'The site never marks anyone absent. Add a student by hand if they were in class.'),
         ...missing.map(r => el('div', { class: 'item' }, el('span', null, el('strong', null, r.name), ' ', el('span', { class: 'muted' }, r.student_no || '')),
