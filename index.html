@@ -762,7 +762,7 @@ async function selfieView(alive, t) {
   tick(); every(500, tick);
   loadSceneModel(); loadMatchModel().catch(() => {});
   await camera(alive, area, async blob => {
-    const scene = await classroomInPhoto(blob); // true, false, or null when the check could not run
+    const scene = null; // no classroom check: a lecturer should never have to check photos
     const same = await faceMatches(blob); // throws when no face is found or the model cannot load
     if (!same) throw new Error('Face does not match. Take another picture, or ask your lecturer to add you.');
     // A plain upload first. If this ticket already has a photo (a retake), replace it with an update.
@@ -830,8 +830,7 @@ async function lecturerView(alive) {
   const starts = el('input', { type: 'datetime-local', value: now.toISOString().slice(0, 16), required: true });
   const length = el('input', { type: 'number', min: 30, max: 480, value: 60, required: true });
   const close = el('input', { type: 'number', min: 30, max: 480, value: 30, required: true });
-  const mode = el('select', null, el('option', { value: 'auto' }, 'Automatically (saves time)'),
-    el('option', { value: 'all' }, 'I approve every sign-in'));
+  const mode = { value: 'auto' };
   const lecPicker = lecturerPicker(d.lecturers || [], 'Nobody'), addLec = lecPicker.select;
   const inviteBox = el('div');
   const adminCode = el('input', { inputmode: 'numeric', maxlength: 4, autocomplete: 'off', required: true, placeholder: 'For example 4829' });
@@ -898,7 +897,6 @@ async function lecturerView(alive) {
       }) },
         el('div', { class: 'row' }, field('Course', courseList), field('Room', room), field('Class starts', starts)),
         el('p', null, ''),
-        field('How sign-ins count', mode),
         user.role === 'admin' ? [field('Search for a lecturer (optional)', lecPicker.search), field('Add a lecturer to this class (optional)', addLec)] : null,
         el('div', { class: 'row' }, field('Class length (minutes)', length), field('Sign-in closes after (minutes)', close), el('button', null, 'Start class')))
       : el('p', { class: 'muted' }, user.role === 'admin' ? 'You have no courses yet. Add one under Admin.' : 'You have no courses yet. Ask the admin to add you to one.')),
@@ -1054,18 +1052,11 @@ async function sessionView(alive, id) {
           d.radius_m ? el('p', { class: 'muted' }, 'Students more than ' + d.radius_m + ' metres from where you started cannot sign in (out of range).') : null),
         qr),
       controls),
-    el('section', null, el('h2', null, 'Check the room'),
-      check,
-      el('button', { class: 'plain', onclick: () => {
-        const pool = d.roster.filter(r => ['pending', 'present', 'late'].includes(r.status));
-        for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-        picks.textContent = pool.length ? 'Call these names: ' + pool.slice(0, 3).map(r => r.name).join(', ') : 'Nobody has signed in yet.';
-      } }, 'Pick 3 random names'), picks),
+    el('section', null, el('h2', null, 'Sign-ins'), check),
     lecBox,
     d.can_review && user.role === 'lecturer' ? el('section', null, el('h2', null, 'Add a student by hand'),
       el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
       field('Search by name or student ID', addFind),
-      el('button', { type: 'button', class: 'plain', onclick: action(async () => { addFind.value = ''; addFind.dispatchEvent(new Event('showall')); }) }, 'Show students of this course'),
       el('div', { class: 'row' },
         el('button', { type: 'button', onclick: action(async () => {
           if (!confirm('Add every student of this course who has a profile photo and is not recorded yet, as ' + addStatus.value + '?')) return;
