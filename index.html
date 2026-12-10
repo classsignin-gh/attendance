@@ -1002,18 +1002,28 @@ async function sessionView(alive, id) {
   const addStatus = el('select', null, el('option', { value: 'present' }, 'Present'), el('option', { value: 'late' }, 'Late'));
   const addReason = el('select', null, ['Out of range', 'Dead or missing phone', 'No internet', 'Camera problem', 'Other problem'].map(x => el('option', null, x)));
   let addTimer;
+  const runFind = async () => {
+    const rows = await rpc('find_student', { p_q: addFind.value, p_session: id });
+    addResults.replaceChildren(...(rows.length ? rows.map(r => el('div', { class: 'item' },
+      el('div', null, el('strong', null, r.name), el('br'), r.student_no),
+      el('button', { onclick: action(async () => {
+        await rpc('add_manually', { p_session: id, p_student: r.id, p_status: addStatus.value, p_reason: addReason.value });
+        say(r.name + ' added.'); addFind.value = ''; addResults.replaceChildren(); await refresh();
+      }) }, 'Add'))) : [el('p', { class: 'muted' }, 'No student found.')]));
+  };
+  addFind.addEventListener('showall', runFind);
   addFind.addEventListener('input', () => {
     clearTimeout(addTimer);
     addTimer = setTimeout(async () => {
-      if (addFind.value.trim().length < 3) return addResults.replaceChildren();
-      const rows = await rpc('find_student', { p_q: addFind.value });
+      if (addFind.value.trim().length < 1) return addResults.replaceChildren();
+      const rows = await rpc('find_student', { p_q: addFind.value, p_session: id });
       addResults.replaceChildren(...(rows.length ? rows.map(r => el('div', { class: 'item' },
         el('div', null, el('strong', null, r.name), el('br'), r.student_no),
         el('button', { onclick: action(async () => {
           await rpc('add_manually', { p_session: id, p_student: r.id, p_status: addStatus.value, p_reason: addReason.value });
           say(r.name + ' added.'); addFind.value = ''; addResults.replaceChildren(); await refresh();
         }) }, 'Add')))
-        : [el('p', { class: 'muted' }, 'No student matches. They need an account with a student ID first.')]));
+        : [el('p', { class: 'muted' }, 'No student of this course matches. Only students who signed in to this course before are listed.')]));
     }, 300);
   });
   const controls = el('div', null,
@@ -1044,6 +1054,7 @@ async function sessionView(alive, id) {
     d.can_review && user.role === 'lecturer' ? el('section', null, el('h2', null, 'Add a student by hand'),
       el('p', null, 'For a student who could not sign in. You can do this during the class and after it ends.'),
       field('Search by name or student ID', addFind),
+      el('button', { type: 'button', class: 'plain', onclick: action(async () => { addFind.value = ''; addFind.dispatchEvent(new Event('showall')); }) }, 'Show students of this course'),
       el('div', { class: 'row' }, field('Add as', addStatus), field('Why they could not sign in', addReason)), addResults) : null,
     el('section', null, el('h2', null, 'Students'), counts,
       el('p', null, d.review_mode === 'all' ? 'Each sign-in counts only after you approve it.'
@@ -1164,7 +1175,7 @@ async function sessionView(alive, id) {
   }
 
   controls.append(el('p', null, ''), el('button', { class: 'danger', onclick: action(async () => {
-    if (!confirm('Cancel this class? This only works if nobody is recorded yet.')) return;
+    if (!confirm('Cancel this class? Everything recorded in it, including sign-ins, will be deleted.')) return;
     await rpc('cancel_session', { p_session: id }); await go(lecturerView);
   }) }, 'Cancel class'));
   await refresh(); updateTimer(); await updateCode();
