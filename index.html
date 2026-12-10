@@ -765,7 +765,11 @@ async function selfieView(alive, t) {
     const scene = await classroomInPhoto(blob); // true, false, or null when the check could not run
     const same = await faceMatches(blob); // throws when no face is found or the model cannot load
     if (!same) throw new Error('Face does not match. Take another picture, or ask your lecturer to add you.');
-    const { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg', upsert: true });
+    // A plain upload first. If this ticket already has a photo (a retake), replace it with an update.
+    let { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' });
+    if (error && /exist|duplicate|409/i.test(String(error.message) + String(error.statusCode))) {
+      ({ error } = await db.storage.from('selfies').update(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' }));
+    }
     if (error) throw new Error('Photo upload failed: ' + error.message);
     const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), p_scene: scene, p_match: true });
     if (!alive()) return;
