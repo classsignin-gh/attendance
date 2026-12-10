@@ -867,7 +867,7 @@ async function lecturerView(alive) {
   show(
     el('h1', null, 'My classes'),
     d.invites.length ? el('section', null, el('h2', null, 'Invitations'), inviteBox) : inviteBox,
-    user.role !== 'student' ? el('section', null, el('h2', null, 'Sign in to a class yourself'),
+    user.role === 'admin' ? el('section', null, el('h2', null, 'Sign in to a class yourself'),
       el('p', null, 'Scan the QR code, or type the 4 numbers next to it. You show on the lecturer\'s list as "' + user.name + (user.role === 'admin' ? ' (admin)' : ' (lecturer)') + '". You need a profile photo first: tap your picture at the top.'),
       el('form', { class: 'row', onsubmit: action(() => joinWithCode(adminCode.value)) }, field('Class code', adminCode), el('button', null, 'Join class'))) : null,
     el('section', null, el('h2', null, 'Join a class'),
@@ -1290,7 +1290,7 @@ let avatarCache;
 async function buildHeader() {
   const link = (text, view) => el('button', { class: 'plain', onclick: () => go(view) }, text);
   let src = null;
-  if (user.photo_path) {
+  if (user.role !== 'lecturer' && user.photo_path) {
     if (!avatarCache || avatarCache.path !== user.photo_path) {
       const { data } = await db.storage.from('profile-photos').download(user.photo_path);
       avatarCache = data ? { path: user.photo_path, url: URL.createObjectURL(data) } : null;
@@ -1307,12 +1307,12 @@ async function buildHeader() {
       el('strong', null, user.name), el('br'), el('span', { class: 'muted' }, user.student_no || ''),
       el('p', { class: 'muted', style: 'margin:10px 0 0' }, 'Theme'),
       el('div', { class: 'seg' }, el('button', { class: dark ? 'plain' : '', onclick: () => setNow('day') }, 'Day'), el('button', { class: dark ? '' : 'plain', onclick: () => setNow('night') }, 'Night')),
-      true ? el('button', { class: 'plain', onclick: action(async () => {
+      user.role !== 'lecturer' ? el('button', { class: 'plain', onclick: action(async () => {
         menu.hidden = true;
         if (user.photo_path) { const old = await rpc('remove_profile_photo'); await db.storage.from('profile-photos').remove([old]); user = await rpc('me'); await buildHeader(); }
         await go(profileCameraView);
       }) }, 'Change my photo') : null,
-      true ? el('button', { class: 'plain', onclick: action(async () => {
+      user.role !== 'lecturer' ? el('button', { class: 'plain', onclick: action(async () => {
         await rpc('set_face_ok', { p_ok: !user.face_ok }); user.face_ok = !user.face_ok; drawMenu();
         say(user.face_ok ? 'Face matching is on.' : 'Face matching is off. You must pick Yes again to sign in.');
       }) }, user.face_ok ? 'Turn face matching off' : 'Face matching is off') : null,
@@ -1340,7 +1340,7 @@ async function start() {
   if (user.role === 'student' && (!user.photo_path || user.photo_status === 'rejected')) return go(profileCameraView);
   const scan = pendingScan; pendingScan = null;
   try { sessionStorage.removeItem('scan'); } catch {}
-  if (scan) {
+  if (scan && user.role !== 'lecturer') {
     try { await joinWithCode(scan.code, scan.session); return; }
     catch (e) { await go(home); say(e.message, true); return; }
   }
