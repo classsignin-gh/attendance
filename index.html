@@ -239,16 +239,28 @@ function authView(alive, creating) {
   const pass = el('input', { type: 'password', minlength: 8, required: true, autocomplete: creating ? 'new-password' : 'current-password' });
   const reveal = el('input', { type: 'checkbox', onchange: () => pass.type = reveal.checked ? 'text' : 'password' });
   show(el('section', { class: 'narrow' },
-    el('h1', null, creating ? 'Create your account' : 'Sign in'),
-    pendingScan && el('p', null, 'Sign in, then join your class.'),
+    el('div', { class: 'seg', style: 'margin-bottom:16px' },
+      el('button', { type: 'button', class: creating ? 'plain' : '', onclick: () => go(authView, false) }, 'Log in'),
+      el('button', { type: 'button', class: creating ? '' : 'plain', onclick: () => go(authView, true) }, 'Sign up')),
+    el('h1', null, creating ? 'Create your account' : 'Log in'),
+    pendingScan && el('p', null, 'Log in, then join your class.'),
     el('form', { onsubmit: action(async () => {
+      const mail = email.value.trim();
       if (creating) {
-        const { data, error } = await db.auth.signUp({ email: email.value.trim(), password: pass.value,
+        const { data, error } = await db.auth.signUp({ email: mail, password: pass.value,
           options: { data: { full_name: name.value.trim(), name_typed: 'true', student_no: num.value.trim() } } });
-        if (error) throw new Error(/database/i.test(error.message) ? 'Account not created. That student ID may already be registered.' : error.message);
-        if (!data.session) { say('Check your email to confirm your account, then sign in.'); return go(authView); }
+        const exists = (error && /already|registered/i.test(error.message)) || (data && data.user && data.user.identities && data.user.identities.length === 0);
+        if (exists) {
+          // This person already has an account: log them in to it
+          const back = await db.auth.signInWithPassword({ email: mail, password: pass.value });
+          if (back.error) throw new Error('You already have an account with this email. Use Log in with your first password, or Continue with Google.');
+          say('You already have an account, so you are logged in to it.');
+        } else {
+          if (error) throw new Error(/database/i.test(error.message) ? 'Account not created. That student ID may already be registered. Try Log in.' : error.message);
+          if (!data.session) { say('Check your email to confirm your account, then log in.'); return go(authView, false); }
+        }
       } else {
-        const { error } = await db.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
+        const { error } = await db.auth.signInWithPassword({ email: mail, password: pass.value });
         if (error) throw new Error(error.message);
       }
       await start();
@@ -258,11 +270,9 @@ function authView(alive, creating) {
       field('Email', email),
       field(creating ? 'Password (at least 8 characters)' : 'Password', pass),
       el('label', { class: 'check' }, reveal, 'Show password'),
-      el('button', { class: 'wide' }, creating ? 'Create account' : 'Sign in')),
+      el('button', { class: 'wide' }, creating ? 'Sign up' : 'Log in')),
     el('p', { class: 'or' }, 'or'),
-    el('button', { class: 'plain wide', type: 'button', onclick: action(googleLogin) }, 'Continue with Google'),
-    el('p', { class: 'or' }, ''),
-    el('button', { class: 'plain wide', onclick: () => go(authView, !creating) }, creating ? 'I already have an account' : 'Create an account')));
+    el('button', { class: 'plain wide', type: 'button', onclick: action(googleLogin) }, 'Continue with Google')));
 }
 
 async function googleLogin() {
@@ -615,8 +625,6 @@ function whereAmI() {
 // The student scanned the QR code or typed the code. The site asks where the phone is, then for the selfie.
 async function joinWithCode(code, session) {
   if (!user.photo_path || user.photo_status === 'rejected') { await go(profileCameraView); throw new Error('Add your profile photo first, then join the class.'); }
-  if (!user.face_ok && !(await askFaceConsent())) throw new Error('You said No to face matching, so you cannot sign in. Join again and pick Yes when you are ready.');
-  loadMatchModel().catch(() => {});
   say('Checking your location...');
   const where = await whereAmI();
   const t = await rpc('begin_checkin', { p_code: code, p_device: deviceId(), p_session: session || null, ...where });
@@ -666,92 +674,16 @@ function finished(title, label, text) {
 // Uses TensorFlow.js with the COCO-SSD detector, loaded only when a student takes the sign-in photo.
 const SCENE_FILES = ['https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js',
   'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js'];
-let sceneModel;
 function addScript(src) {
   return new Promise((ok, no) => { const x = el('script', { src, onload: ok, onerror: () => { x.remove(); no(); } }); document.head.append(x); });
 }
-// Face matching, done on the phone: no face data is sent anywhere or saved
-const MATCH_SCRIPT = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js';
-const MATCH_MODELS = ['https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/', 'https://cdn.jsdelivr.net/gh/vladmandic/face-api@1.7.12/model/'];
-let matchModel, ownDescriptor;
-function loadMatchModel() {
-  matchModel = matchModel || (async () => {
-    if (!window.faceapi) await addScript(MATCH_SCRIPT);
-    const fa = window.faceapi;
-    for (const base of MATCH_MODELS) {
-      try {
-        await Promise.all([fa.nets.tinyFaceDetector.loadFromUri(base), fa.nets.faceLandmark68TinyNet.loadFromUri(base), fa.nets.faceRecognitionNet.loadFromUri(base)]);
-        return fa;
-      } catch {}
-    }
-    throw new Error('x');
-  })();
-  matchModel.catch(() => { matchModel = null; });
-  return matchModel;
-}
-async function faceOf(blob) {
-  const fa = await Promise.race([loadMatchModel(), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 45000))]);
-  const img = new Image(), url = URL.createObjectURL(blob); img.src = url; await img.decode();
-  try {
-    const found = await fa.detectSingleFace(img, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 })).withFaceLandmarks(true).withFaceDescriptor();
-    return found ? found.descriptor : null;
-  } finally { URL.revokeObjectURL(url); }
-}
-async function profileFace() {
-  if (!user.photo_path) throw new Error('Add your profile photo first. Tap your picture at the top, then Change my photo.');
-  if (ownDescriptor && ownDescriptor.path === user.photo_path) return ownDescriptor.face;
-  const { data, error } = await db.storage.from('profile-photos').download(user.photo_path);
-  if (error) throw new Error('Your profile photo could not be loaded. Try again.');
-  const face = await faceOf(data);
-  if (!face) throw new Error('No face was found in your profile photo. Take a new profile photo.');
-  ownDescriptor = { path: user.photo_path, face };
-  if (!user.has_print) { await rpc('save_face_print', { p_print: Array.from(face) }); user.has_print = true; }
-  return face;
-}
-async function faceMatches(blob) {
-  let mine, now;
-  try { [mine, now] = await Promise.all([profileFace(), faceOf(blob)]); }
-  catch (e) { throw new Error(/photo/i.test(e.message) ? e.message : 'Face matching could not start. Check your internet and try again.'); }
-  if (!now) throw new Error('No face was found. Take another picture.');
-  return window.faceapi.euclideanDistance(mine, now) < 0.55;
-}
-// The student must say yes before the site matches their face. No means no sign-in; they can answer again any time.
-function askFaceConsent() {
-  return new Promise(done => {
-    const box = popup(el('h2', null, 'Match your face?'),
-      el('p', null, 'The site would like to match your face with your profile photo. This happens on your phone. If it matches, you are signed in automatically.'),
-      el('p', null, 'If you say No, you cannot sign in. You can try again whenever you want and pick Yes.'),
-      el('div', { class: 'row' },
-        el('button', { onclick: action(async () => { await rpc('set_face_ok', { p_ok: true }); user.face_ok = true; box.close(); done(true); }) }, 'Yes, match my face'),
-        el('button', { class: 'plain', onclick: () => { box.close(); done(false); } }, 'No')));
-    box.addEventListener('close', () => done(false));
-  });
-}
-
-function loadSceneModel() {
-  sceneModel = sceneModel || (async () => {
-    try { for (const f of SCENE_FILES) if (!window.cocoSsd) await addScript(f); return await window.cocoSsd.load({ base: 'lite_mobilenet_v2' }); }
-    catch { setTimeout(() => sceneModel = null); return null; }
-  })();
-  return sceneModel;
-}
-async function classroomInPhoto(blob) {
-  try {
-    const model = await Promise.race([loadSceneModel(), new Promise(r => setTimeout(() => r(null), 12000))]);
-    if (!model) return null;
-    const img = new Image(), url = URL.createObjectURL(blob); img.src = url; await img.decode();
-    const found = await model.detect(img, 20, 0.35); URL.revokeObjectURL(url);
-    return found.some(f => ['chair', 'dining table', 'bench', 'couch', 'desk'].includes(f.class));
-  } catch { return null; }
-}
-
 async function selfieView(alive, t) {
   const area = el('div'), left = el('strong');
   const deadline = Date.now() + t.seconds * 1000;
   show(el('section', { class: 'narrow center' },
     el('h2', null, t.course), el('p', null, 'Your class is in'), el('p', null, el('span', { class: 'sign big' }, t.room)),
     el('p', { class: 'tip' }, t.instruction),
-    el('p', null, 'Show your face with the classroom behind you, with tables and chairs in view.'),
+    el('p', null, 'Show your face with the classroom behind you.'),
     el('p', null, 'Time left: ', left), area,
     el('button', { class: 'plain wide', onclick: () => go(homeView()) }, 'Cancel')));
   const tick = () => {
@@ -760,21 +692,17 @@ async function selfieView(alive, t) {
     if (!s) { say('Time ran out. Scan the code again.', true); go(studentView); }
   };
   tick(); every(500, tick);
-  loadSceneModel(); loadMatchModel().catch(() => {});
   await camera(alive, area, async blob => {
-    const scene = null; // no classroom check: a lecturer should never have to check photos
-    const same = await faceMatches(blob); // throws when no face is found or the model cannot load
-    if (!same) throw new Error('Face does not match. Take another picture, or ask your lecturer to add you.');
     // A plain upload first. If this ticket already has a photo (a retake), replace it with an update.
     let { error } = await db.storage.from('selfies').upload(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' });
     if (error && /exist|duplicate|409/i.test(String(error.message) + String(error.statusCode))) {
       ({ error } = await db.storage.from('selfies').update(t.ticket + '.jpg', blob, { contentType: 'image/jpeg' }));
     }
     if (error) throw new Error('Photo upload failed: ' + error.message);
-    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), p_scene: scene, p_match: true });
+    const status = await rpc('finish_checkin', { p_ticket: t.ticket, p_device: deviceId(), });
     if (!alive()) return;
-    if (status === 'pending') finished('Sign-in sent', status, 'Your face matched. Your lecturer must still approve this one.');
-    else finished('You are signed in', status, 'Your face matched your profile photo.');
+    if (status === 'pending') finished('Sign-in sent', status, 'Your lecturer will check this one.');
+    else finished('You are signed in', status, 'Your sign-in is recorded.');
   });
 }
 
@@ -785,29 +713,25 @@ async function profileCameraView(alive) {
     el('p', null, 'Face the camera in good light, with nobody else in the photo. Take off sunglasses or anything covering your face, if you can.'),
     el('p', null, 'Only lecturers of your courses can view it.'), area,
     el('button', { class: 'plain wide', onclick: () => go(homeView()) }, 'Cancel')));
-  async function upload(blob, faceFound, print) {
+  async function upload(blob) {
     const { data: { session } } = await db.auth.getSession();
     const name = session.user.id + '/' + crypto.randomUUID() + '.jpg';
     const { error } = await db.storage.from('profile-photos').upload(name, blob, { contentType: 'image/jpeg' });
     if (error) throw new Error('Photo upload failed: ' + error.message);
     let status;
-    try { status = await rpc('set_profile_photo', { p_name: name, p_face: faceFound, p_print: print }); }
+    try { status = await rpc('set_profile_photo', { p_name: name, p_face: true }); }
     catch (e) { await db.storage.from('profile-photos').remove([name]); throw e; }
     user = await rpc('me'); await buildHeader();
     if (!alive()) return;
-    finished('Photo accepted', status, 'The site found your face.');
+    finished('Photo accepted', status, 'Your photo is saved.');
   }
   await camera(alive, area, async blob => {
     say('Checking your photo...');
-    let faces = await countFaces(blob), print = null;
-    if (faces !== 0) {
-      try { const f = await faceOf(blob); print = f ? Array.from(f) : null; if (faces === null) faces = f ? 1 : 0; }
-      catch { $msg.hidden = true; throw new Error('The face check could not start. Check your internet and try again.'); }
-      if (faces === 1 && !print) faces = 0;
-    }
+    let faces = await countFaces(blob);
+    if (faces === null) faces = 1; // the face finder could not load: accept the photo
     if (!alive()) return;
     $msg.hidden = true;
-    if (faces === 1) return upload(blob, true, print);
+    if (faces === 1) return upload(blob);
     cleanups.forEach(f => f()); cleanups = []; // switch the camera off
     area.replaceChildren(el('img', { class: 'shot', src: URL.createObjectURL(blob), alt: 'Your photo' }),
       el('p', null, el('strong', null, faces ? 'There is more than one face. Only you should be in the photo.'
@@ -1308,6 +1232,19 @@ async function buildHeader() {
   const initials = (user.name || '?').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
   const menu = el('div', { class: 'menu', hidden: true });
   const setNow = t => { if (document.documentElement.dataset.theme !== t) $theme.click(); drawMenu(); };
+  async function deleteAccount() {
+    menu.hidden = true;
+    if (!confirm('Delete your account? Your profile, photos and attendance records will be removed for good. This cannot be undone.')) return;
+    if (!confirm('Are you sure? Press OK to delete your account now.')) return;
+    const paths = await rpc('my_photo_paths');          // sign-in photos and the profile photo
+    if (paths.selfies.length) await db.storage.from('selfies').remove(paths.selfies);
+    if (paths.profile) await db.storage.from('profile-photos').remove([paths.profile]);
+    await rpc('delete_my_account');
+    cleanups.forEach(f => f()); cleanups = [];
+    await db.auth.signOut().catch(() => {});
+    avatarCache = null; user = null;
+    await start(); say('Your account was deleted.');
+  }
   async function signOut() { cleanups.forEach(f => f()); cleanups = []; await db.auth.signOut(); await start(); }
   function drawMenu() {
     const dark = document.documentElement.dataset.theme === 'night';
@@ -1320,11 +1257,8 @@ async function buildHeader() {
         if (user.photo_path) { const old = await rpc('remove_profile_photo'); await db.storage.from('profile-photos').remove([old]); user = await rpc('me'); await buildHeader(); }
         await go(profileCameraView);
       }) }, 'Change my photo') : null,
-      user.role !== 'lecturer' ? el('button', { class: 'plain', onclick: action(async () => {
-        await rpc('set_face_ok', { p_ok: !user.face_ok }); user.face_ok = !user.face_ok; drawMenu();
-        say(user.face_ok ? 'Face matching is on.' : 'Face matching is off. You must pick Yes again to sign in.');
-      }) }, user.face_ok ? 'Turn face matching off' : 'Face matching is off') : null,
-      el('button', { class: 'danger', onclick: action(signOut) }, 'Log out')].filter(Boolean));
+      el('button', { class: 'danger', onclick: action(signOut) }, 'Log out'),
+      el('button', { class: 'plain', onclick: action(deleteAccount) }, 'Delete my account')].filter(Boolean));
   }
   drawMenu();
   const btn = el('button', { class: 'avatarbtn', 'aria-label': 'Account menu', onclick: e => { e.stopPropagation(); drawMenu(); menu.hidden = !menu.hidden; } },
